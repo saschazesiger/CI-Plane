@@ -67,6 +67,7 @@ func CPUShares(priority string) int {
 // What happens to a job whose runner was lost while it ran (Job.Rerun).
 const (
 	RerunLost   = "lost"   // its runner disappeared; GitHub has not said yet how the job ended
+	RerunMemory = "memory" // its worker ran out of memory while it ran; GitHub has not said yet how the job ended
 	RerunCheck  = "check"  // GitHub failed it while its worker was unreachable: lost, or failed by itself?
 	RerunWanted = "wanted" // GitHub failed it because of that: ask GitHub to run it again
 	RerunDone   = "done"   // GitHub runs it again, as a new job

@@ -37,6 +37,44 @@ func (e *Engine) lost(r model.Runner, what string) {
 	})
 }
 
+// outOfMemory is why a job whose worker ran out of memory is run again.
+const outOfMemory = "its worker ran out of memory while it ran"
+
+// killedForMemory notes that the kernel stopped a process of the job of a
+// runner for lack of memory. When all runners of the worker together were
+// at their limit, the job is not to blame and is run again; when the job
+// itself was, it would only fail again.
+func (e *Engine) killedForMemory(r model.Runner, w model.Worker, full bool) {
+	_ = e.st.Tx(func(tx *store.Tx) error {
+		job, err := tx.Job(r.JobID)
+		if err != nil || job.RunnerID != r.ID {
+			return ignoreMissing(err)
+		}
+		if !full {
+			event(tx, model.LevelWarn, "job.memory", fmt.Sprintf("The kernel stopped a process of the job because the job reached the memory one job may use on %s. "+
+				"If the job failed for that, give it more memory: run it on the large size, or raise the memory of its size under Settings", w.Name), job.ID, r.ID, r.WorkerID)
+			return nil
+		}
+		switch {
+		case job.State == model.JobRunning && job.Rerun == "":
+			// The runner reports the failure itself; it arrives after this.
+			job.Rerun = model.RerunMemory
+			event(tx, model.LevelWarn, "job.memory", "The runners on "+w.Name+" together used all the memory they may, and the kernel stopped a process of this job. If GitHub fails the job for that, it is run again", job.ID, r.ID, r.WorkerID)
+		case job.State == model.JobCompleted && job.Conclusion == "failure" && job.Rerun == "":
+			event(tx, model.LevelWarn, "job.memory", "The runners on "+w.Name+" together used all the memory they may, and the kernel stopped a process of this job", job.ID, r.ID, r.WorkerID)
+			e.wantRerun(tx, &job, outOfMemory)
+		default:
+			msg := "The runners on " + w.Name + " together used all the memory they may, and the kernel stopped a process of this job"
+			if job.State == model.JobCompleted {
+				msg += "; the job ended with " + job.Conclusion + " all the same and is not run again"
+			}
+			event(tx, model.LevelInfo, "job.memory", msg, job.ID, r.ID, r.WorkerID)
+			return nil
+		}
+		return tx.SaveJob(job)
+	})
+}
+
 func ignoreMissing(err error) error {
 	if errors.Is(err, store.ErrNotFound) {
 		return nil
@@ -47,8 +85,12 @@ func ignoreMissing(err error) error {
 // failedOnRunner decides what a "failure" of a running job means. Only the
 // decision is stored here; rerunLost carries it out.
 func (e *Engine) failedOnRunner(tx *store.Tx, job *model.Job) {
-	if job.Rerun == model.RerunLost {
+	switch job.Rerun {
+	case model.RerunLost:
 		e.wantRerun(tx, job, "its runner stopped while it ran")
+		return
+	case model.RerunMemory:
+		e.wantRerun(tx, job, outOfMemory)
 		return
 	}
 	job.Rerun = ""

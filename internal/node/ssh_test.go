@@ -189,17 +189,27 @@ func TestStartRefusesForeignNames(t *testing.T) {
 }
 
 func TestParseList(t *testing.T) {
-	out := "c\tci-plane-a-1\tci-plane-a-1-runner\texited\tExited (137) 2 minutes ago\n" +
-		"c\tci-plane-a-1\tci-plane-a-1-dind\trunning\tUp 3 minutes\n" +
-		"c\tci-plane-a-2\tci-plane-a-2-runner\trunning\tUp 1 second\n" +
+	out := "c\tci-plane-a-1\tci-plane-a-1-runner\texited\tExited (137) 2 minutes ago\t\n" +
+		"c\tci-plane-a-1\tci-plane-a-1-dind\trunning\tUp 3 minutes\t\n" +
+		"c\tci-plane-a-2\tci-plane-a-2-runner\trunning\tUp 1 second\t4\n" +
 		"v\tci-plane-a-3\n" +
 		"n\tci-plane-a-3\n" +
-		"c\tsomething-else\tx\trunning\tUp\n"
+		"c\tsomething-else\tx\trunning\tUp\t\n" +
+		// The kernel stopped a process: in the daemon of a runner that
+		// started when the slice had been full 4 times (and is 5 now), in a
+		// runner that started after that, and in one outside the slice.
+		"c\tci-plane-a-4\tci-plane-a-4-runner\texited\tExited (0) 1 second ago\t5\n" +
+		"c\tci-plane-a-5\tci-plane-a-5-runner\texited\tExited (0) 1 second ago\t\n" +
+		"o\tci-plane-a-1\tfalse\no\tci-plane-a-2\ttrue\no\tci-plane-a-4\ttrue\no\tci-plane-a-5\ttrue\n" +
+		"o\t\ttrue\n" +
+		"s\t5\n"
 	got := parseList(out)
 	want := []engine.Container{
 		{Runner: "ci-plane-a-1", Running: false, ExitCode: 137},
-		{Runner: "ci-plane-a-2", Running: true},
+		{Runner: "ci-plane-a-2", Running: true, OOMKilled: true, MemoryFull: true},
 		{Runner: "ci-plane-a-3"},
+		{Runner: "ci-plane-a-4", OOMKilled: true},
+		{Runner: "ci-plane-a-5", OOMKilled: true},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("got %+v", got)

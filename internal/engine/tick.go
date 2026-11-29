@@ -424,9 +424,10 @@ func (e *Engine) provision(ctx context.Context, r model.Runner) time.Duration {
 	}
 
 	spec := RunnerSpec{Name: r.Name, JITConfig: reg.JITConfig, Image: set.RunnerImage, DindImage: set.DindImage, MemMB: r.MemMB, CPUPriority: w.CPUPriority}
+	spec.SliceMemMB, spec.MemMaxMB = MemoryLimits(set, w, r.MemMB)
 	if model.IsPool(w.ID) {
 		// The machine is all the job gets there: nothing to limit or rank.
-		spec.MemMB, spec.CPUPriority = 0, ""
+		spec.MemMB, spec.MemMaxMB, spec.SliceMemMB, spec.CPUPriority = 0, 0, 0, ""
 		spec.Machine, spec.Repo, spec.RelayAccount = pool.Machine(sizeName(set, r.Size)), pool.Repo, pool.AccountID
 		spec.GitHubHosted = pool.Kind == model.PoolGitHub
 	}
@@ -885,6 +886,9 @@ func (e *Engine) compareContainers(ctx context.Context, w model.Worker, list []C
 			// runner may have served a job CI-Plane does not know.
 			e.fail(r.ID, "the runner stopped without taking a job: "+what, crashed, true)
 		case model.RunnerBusy:
+			if ok && c.OOMKilled {
+				e.killedForMemory(r, w, c.MemoryFull)
+			}
 			if crashed {
 				e.lost(r, what)
 				e.toCleaning(r.ID, "the runner stopped while its job ran: "+what, "The runner stopped while its job ran; removing what is left of it")

@@ -131,7 +131,14 @@ type RunnerSpec struct {
 	JITConfig string
 	Image     string
 	DindImage string
-	MemMB     int // memory limit of each container; 0 = none
+	// MemMB is the memory of the size: protected for each container where
+	// the worker holds its runners in a slice of their own, and the limit
+	// of each container where it cannot. 0 = none.
+	MemMB int
+	// MemMaxMB is the most one container may use in the slice, and
+	// SliceMemMB what all runners of the worker together may use.
+	MemMaxMB   int
+	SliceMemMB int
 	// CPUPriority is one of model.CPUPriorities; empty means normal. CPU is
 	// never limited: a job may use every CPU nobody else wants, and the
 	// priority decides who gets it when the CPUs are contended.
@@ -151,6 +158,12 @@ type Container struct {
 	Runner   string // runner name
 	Running  bool
 	ExitCode int
+	// OOMKilled says that the kernel stopped a process of the runner for
+	// lack of memory; MemoryFull that this happened while all runners of
+	// the worker together used what they may, rather than because the job
+	// reached the limit of one job.
+	OOMKilled  bool
+	MemoryFull bool
 }
 
 // WorkerStatus is the live view of a worker.

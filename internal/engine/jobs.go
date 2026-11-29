@@ -272,7 +272,7 @@ func (e *Engine) completed(tx *store.Tx, job model.Job, ev JobEvent) error {
 	// by itself: it is run again.
 	if job.State == model.JobRunning && job.RunnerID != "" && ev.Conclusion == "failure" {
 		e.failedOnRunner(tx, &job)
-	} else if job.Rerun == model.RerunLost {
+	} else if job.Rerun == model.RerunLost || job.Rerun == model.RerunMemory {
 		job.Rerun = "" // it ended some other way
 	}
 	job.State, job.Conclusion, job.CompletedAt, job.Reason = model.JobCompleted, ev.Conclusion, ev.At, ""

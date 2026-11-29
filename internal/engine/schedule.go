@@ -11,20 +11,37 @@ import (
 )
 
 // Capacity is what a worker can give to runners and what is taken. CPU is
-// measured, memory is reserved: a job that gets too little CPU is only
-// slower, a job that gets too little memory is killed.
+// measured, memory is both: the memory of a size is a minimum that stays
+// set aside for its runner, which may use more while the others leave it
+// room. A job that gets too little CPU is only slower, a job that gets too
+// little memory is killed.
 type Capacity struct {
 	CPUs      float64 `json:"cpus"`      // the worker's CPUs minus the reserve
 	MemMB     int     `json:"memMb"`     // the worker's memory minus the reserve
 	BusyCPUs  float64 `json:"busyCpus"`  // in use right now by anything on the server
 	HeldCPUs  float64 `json:"heldCpus"`  // held for runners whose load does not show yet
 	UsedCPUs  float64 `json:"usedCpus"`  // BusyCPUs + HeldCPUs
-	UsedMemMB int     `json:"usedMemMb"` // reserved by runners
-	Runners   int     `json:"runners"`
+	UsedMemMB int     `json:"usedMemMb"` // set aside by runners: the memory of their sizes
+	// AvailMemMB is the memory available right now for new runners: what
+	// the server reports as available, minus the reserve and the memory
+	// held for runners whose use does not show yet. -1 = not measured.
+	AvailMemMB int `json:"availMemMb"`
+	HeldMemMB  int `json:"heldMemMb"`
+	Runners    int `json:"runners"`
 }
 
 // FreeCPUs is what a new runner would find.
 func (c Capacity) FreeCPUs() float64 { return max(c.CPUs-c.UsedCPUs, 0) }
+
+// FreeMemMB is the memory a new runner would find: not set aside for other
+// runners, and available right now.
+func (c Capacity) FreeMemMB() int {
+	free := c.MemMB - c.UsedMemMB
+	if c.AvailMemMB >= 0 {
+		free = min(free, c.AvailMemMB)
+	}
+	return max(free, 0)
+}
 
 // FreeShare is the smaller of the free shares of CPU and memory, 0..1.
 func (c Capacity) FreeShare() float64 {
@@ -32,14 +49,14 @@ func (c Capacity) FreeShare() float64 {
 		return 0
 	}
 	cpu := c.FreeCPUs() / c.CPUs
-	mem := float64(c.MemMB-c.UsedMemMB) / float64(c.MemMB)
+	mem := float64(c.FreeMemMB()) / float64(c.MemMB)
 	return max(min(cpu, mem), 0)
 }
 
-// Fits reports whether a size can start: its CPUs are free and its memory
-// is not reserved.
+// Fits reports whether a size can start: its CPUs are free, and so is its
+// memory.
 func (c Capacity) Fits(z model.Size) bool {
-	return c.CPUs-c.UsedCPUs >= z.CPUs && c.MemMB-c.UsedMemMB >= z.MemMB
+	return c.CPUs-c.UsedCPUs >= z.CPUs && c.FreeMemMB() >= z.MemMB
 }
 
 // hold adds a runner of size z that was just placed.
@@ -47,6 +64,10 @@ func (c *Capacity) hold(z model.Size) {
 	c.HeldCPUs += z.CPUs
 	c.UsedCPUs += z.CPUs
 	c.UsedMemMB += z.MemMB
+	c.HeldMemMB += z.MemMB
+	if c.AvailMemMB >= 0 {
+		c.AvailMemMB -= z.MemMB
+	}
 	c.Runners++
 }
 
@@ -54,38 +75,55 @@ func (c *Capacity) hold(z model.Size) {
 // minus the reserve for the system.
 func Allocatable(set model.Settings, w model.Worker) Capacity {
 	keep := float64(100-set.ReservePct) / 100
-	c := Capacity{CPUs: float64(w.CPUs) * keep, MemMB: int(float64(w.MemMB)*keep) - set.ReserveMemMB}
+	c := Capacity{CPUs: float64(w.CPUs) * keep, MemMB: int(float64(w.MemMB)*keep) - set.ReserveMemMB, AvailMemMB: -1}
 	if c.MemMB < 0 {
 		c.MemMB = 0
 	}
 	return c
 }
 
-// heldCPUs is how many of the CPUs a runner asked for still count as taken
-// on top of the measured load. The measurement cannot show a runner that has
+// jobMemShare is the share of what all runners of a worker may use that one
+// job may use. A job that leaks memory reaches it before it can push the
+// others to their minimum.
+const jobMemShare = 0.75
+
+// MemoryLimits returns what all runners of a worker may use together, and
+// the most one container of a runner with memMB may use, both in MB. 0 =
+// unknown, no limit.
+func MemoryLimits(set model.Settings, w model.Worker, memMB int) (slice, perContainer int) {
+	slice = Allocatable(set, w).MemMB
+	if slice <= 0 || memMB <= 0 {
+		return 0, 0
+	}
+	return slice, max(memMB, int(float64(slice)*jobMemShare))
+}
+
+// heldShare is how much of what a runner asked for still counts as taken on
+// top of what is measured. The measurement cannot show a runner that has
 // not worked yet, so ten jobs arriving in one second would all see the same
-// idle worker. A runner therefore holds the CPUs of its size until its job
-// begins, and then lets go of them evenly while its real load builds up and
-// reaches the measurement. From then on only what it really uses counts,
-// like any other load on the server.
-func heldCPUs(set model.Settings, r model.Runner, now int64) float64 {
+// idle worker. A runner therefore holds its size until its job begins, and
+// then lets go of it evenly while its real use builds up and reaches the
+// measurement. From then on only what it really uses counts, like any other
+// load on the server.
+func heldShare(set model.Settings, r model.Runner, now int64) float64 {
 	switch r.State {
 	case model.RunnerProvisioning, model.RunnerStarting, model.RunnerIdle:
-		return r.CPUs
+		return 1
 	case model.RunnerBusy:
 		settle := float64(set.CPUSettleSec) * 1000
 		if r.BusyAt == 0 {
-			return r.CPUs
+			return 1
 		}
 		if age := float64(now - r.BusyAt); age >= 0 && age < settle {
-			return r.CPUs * (1 - age/settle)
+			return 1 - age/settle
 		}
 	}
 	return 0
 }
 
-// CapacityOf returns the capacity of a worker: the CPU load st measured on
-// it, and the memory and not yet visible CPU of the given runners.
+// CapacityOf returns the capacity of a worker: the CPU load and the
+// available memory st measured on it, and what the given runners set aside
+// and hold.
 func CapacityOf(set model.Settings, w model.Worker, runners []model.Runner, st WorkerStatus, now int64) Capacity {
 	c := Allocatable(set, w)
 	if st.Connected {
@@ -97,9 +135,16 @@ func CapacityOf(set model.Settings, w model.Worker, runners []model.Runner, st W
 		}
 		c.UsedMemMB += r.MemMB
 		c.Runners++
-		c.HeldCPUs += heldCPUs(set, r, now)
+		share := heldShare(set, r, now)
+		c.HeldCPUs += r.CPUs * share
+		c.HeldMemMB += int(float64(r.MemMB) * share)
 	}
 	c.UsedCPUs = c.BusyCPUs + c.HeldCPUs
+	if st.Connected && st.At > 0 {
+		// What the server's own work uses is no longer available; the
+		// memory kept on top stays free for it to grow into.
+		c.AvailMemMB = max(st.MemAvailMB-set.ReserveMemMB-c.HeldMemMB, 0)
+	}
 	return c
 }
 
@@ -125,15 +170,11 @@ func (s *snapshot) pick(z model.Size, caps map[int64]Capacity, skip map[int64]bo
 		}
 		anyAvailable = true
 		c := caps[w.ID]
-		if !(Capacity{CPUs: c.CPUs, MemMB: c.MemMB}).Fits(z) {
+		if !(Capacity{CPUs: c.CPUs, MemMB: c.MemMB, AvailMemMB: -1}).Fits(z) {
 			continue
 		}
 		anyLargeEnough = true
 		if skip[w.ID] || !c.Fits(z) {
-			continue
-		}
-		// Guard against load CI-Plane does not know about.
-		if st := s.status[w.ID]; st.At > 0 && st.MemAvailMB < z.MemMB/2 {
 			continue
 		}
 		if found && w.Tier > best.Tier {
@@ -357,7 +398,7 @@ func (e *Engine) place(s *snapshot, j model.Job, w model.Worker, z model.Size, c
 		State: model.RunnerProvisioning, CreatedAt: s.now,
 	}
 	msg := fmt.Sprintf("Worker %s chosen (tier %d, %.1f CPUs and %.0f GB free); starting the runner %s",
-		w.Name, w.Tier, c.FreeCPUs(), float64(c.MemMB-c.UsedMemMB)/1024, r.Name)
+		w.Name, w.Tier, c.FreeCPUs(), float64(c.FreeMemMB())/1024, r.Name)
 	if model.IsPool(w.ID) {
 		for _, p := range s.pools {
 			if p.WorkerID() == w.ID {

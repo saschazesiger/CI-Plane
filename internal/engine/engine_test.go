@@ -1213,3 +1213,49 @@ func TestWorkerTakesTheCPUsItReports(t *testing.T) {
 		t.Fatalf("after a status without CPUs: %+v", got)
 	}
 }
+
+// The memory of a size is a minimum, not a limit: a worker takes as many
+// jobs as their minimums allow, as long as the memory is also available
+// right now. A runner holds its size until its use shows in what the server
+// reports. Each runner may grow to a share of what all runners together
+// may use.
+func TestMemoryIsAMinimumAndMeasured(t *testing.T) {
+	r := newRig(t)
+	w := r.workerSized("alpha", 1, 64, 16*1024) // 13.4 GB for runners
+	// Something else on the server uses memory: 8 GB are available.
+	r.world.SetStatus(w.ID, engine.WorkerStatus{Connected: true, At: 1, MemAvailMB: 8 * 1024, MemTotalMB: 16 * 1024, CPUs: 64, DiskFreeMB: 1 << 20, DiskMB: 1 << 20})
+	var jobs []int64
+	for i := 0; i < 4; i++ {
+		jobs = append(jobs, r.queue("acme/api", 1000, "size-s")) // 4 GB each
+	}
+	r.pass(2)
+	assigned := 0
+	for _, id := range jobs {
+		if r.job(id).State == model.JobAssigned {
+			assigned++
+		}
+	}
+	// 8 GB available minus the 1 GB kept on top: one 4 GB job, not three.
+	if assigned != 1 {
+		t.Fatalf("%d jobs placed with 7 GB available", assigned)
+	}
+	if why := r.job(jobs[1]).Reason; !strings.Contains(why, "4 GB") {
+		t.Fatalf("waiting job says %q", why)
+	}
+	spec := r.world.Specs[r.runner(r.job(jobs[0]).RunnerID).Name]
+	if spec.MemMB != 4096 || spec.SliceMemMB != 13721 || spec.MemMaxMB != 13721*3/4 {
+		t.Fatalf("runner started with %+v", spec)
+	}
+	// The other work ends: the minimums are the limit now, three of 4 GB.
+	r.world.Connect(w.ID)
+	r.pass(2)
+	assigned = 0
+	for _, id := range jobs {
+		if r.job(id).State == model.JobAssigned {
+			assigned++
+		}
+	}
+	if assigned != 3 {
+		t.Fatalf("%d jobs placed with 13.4 GB for runners", assigned)
+	}
+}

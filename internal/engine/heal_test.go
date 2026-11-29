@@ -422,3 +422,69 @@ func TestPublicRepositoryIsOffByDefault(t *testing.T) {
 		t.Fatalf("job of a new private repository: %s %q", j.State, j.Reason)
 	}
 }
+
+// The runners of a worker together used all the memory they may, and the
+// kernel stopped a process of a job. The runner reports the failure and
+// exits normally; the job is run again, whichever CI-Plane learns first.
+func TestJobKilledBecauseTheWorkerWasFullRunsAgain(t *testing.T) {
+	for _, githubFirst := range []bool{true, false} {
+		r := newRig(t)
+		r.worker("alpha", 1)
+		id, run := r.running("acme/api", 1000)
+		r.world.OutOfMemory(run.Name, true)
+		if githubFirst {
+			r.world.Lose(run.Name) // the runner reports the failed step
+			r.pass(1)
+			if j := r.job(id); j.State != model.JobCompleted || j.Rerun != "" {
+				t.Fatalf("failure before the listing: %s rerun=%q", j.State, j.Rerun)
+			}
+		}
+		r.world.Kill(run.Name, 0)
+		for i := 0; i < 3; i++ {
+			r.pass(2)
+			r.advance(6)
+		}
+		if !githubFirst {
+			if j := r.job(id); j.State != model.JobRunning || j.Rerun != model.RerunMemory {
+				t.Fatalf("before GitHub has spoken: %s rerun=%q\n%s", j.State, j.Rerun, r.timeline(id))
+			}
+			r.world.Lose(run.Name)
+			r.pass(2)
+		}
+		for i := 0; i < 4 && r.job(id).Rerun != model.RerunDone; i++ {
+			r.advance(6)
+			r.pass(2)
+		}
+		if j := r.job(id); j.Rerun != model.RerunDone || r.world.Reruns[id] == 0 {
+			t.Fatalf("github first %v: rerun=%q\n%s", githubFirst, j.Rerun, r.timeline(id))
+		}
+		if tl := r.timeline(id); !strings.Contains(tl, "used all the memory they may") || !strings.Contains(tl, "ran out of memory") {
+			t.Fatalf("timeline does not say why:\n%s", tl)
+		}
+		if x := r.runner(run.ID); x.State != model.RunnerRemoved {
+			t.Fatalf("the runner that ran it is %s", x.State)
+		}
+	}
+}
+
+// A job that reached the memory one job may use would only fail again: it
+// is not run again, and its timeline says what to do.
+func TestJobOverItsOwnMemoryIsNotRunAgain(t *testing.T) {
+	r := newRig(t)
+	w := r.worker("alpha", 1)
+	id, run := r.running("acme/api", 1000)
+	r.world.OutOfMemory(run.Name, false)
+	r.world.Lose(run.Name)
+	r.world.Kill(run.Name, 0)
+	for i := 0; i < 3; i++ {
+		r.pass(2)
+		r.advance(6)
+	}
+	if j := r.job(id); j.Rerun != "" || len(r.world.Reruns) != 0 {
+		t.Fatalf("rerun=%q reruns=%v", j.Rerun, r.world.Reruns)
+	}
+	if tl := r.timeline(id); !strings.Contains(tl, "reached the memory one job may use on alpha") {
+		t.Fatalf("timeline does not say why:\n%s", tl)
+	}
+	r.clean(w)
+}

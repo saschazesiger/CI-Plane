@@ -35,6 +35,8 @@ type job struct {
 type container struct {
 	running  bool
 	exitCode int
+	oom      bool // the kernel stopped a process in it for lack of memory
+	full     bool // ... while all runners of the worker were at their limit
 }
 
 // World is the simulated GitHub and the simulated workers.
@@ -290,6 +292,18 @@ func (w *World) Take(runnerName string, jobID int64) error {
 	w.mu.Unlock()
 	w.deliver(ev)
 	return nil
+}
+
+// OutOfMemory lets the kernel stop a process of a runner for lack of
+// memory: because all runners of its worker together were at their limit
+// (full), or because the job reached the limit of one job. The runner goes
+// on; Lose and Kill tell how its job ends.
+func (w *World) OutOfMemory(runnerName string, full bool) {
+	w.mu.Lock()
+	if c, _ := w.containerOf(runnerName); c != nil {
+		c.oom, c.full = true, full
+	}
+	w.mu.Unlock()
 }
 
 // Kill stops the containers of a runner without removing them, as a crash
@@ -569,7 +583,7 @@ func (w *World) List(_ context.Context, wk model.Worker) ([]engine.Container, er
 			continue
 		}
 		for name, c := range list {
-			out = append(out, engine.Container{Runner: name, Running: c.running, ExitCode: c.exitCode})
+			out = append(out, engine.Container{Runner: name, Running: c.running, ExitCode: c.exitCode, OOMKilled: c.oom, MemoryFull: c.full})
 		}
 	}
 	return out, nil
