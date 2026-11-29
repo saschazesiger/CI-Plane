@@ -93,7 +93,7 @@ The reason a job waits is shown in the job list and its timeline.
 | *No worker has been added yet* | Add a worker. |
 | *No worker is available: all are switched off, draining or offline* | Switch one on, stop draining, or bring one back. |
 | *No worker is large enough for large (8 free CPUs, 16 GB)* | Lower the values of the size under **Settings**, add a larger worker (a worker offers its CPUs and memory minus 10 % and 1 GB), or add a [pool](pools.md) with a machine for large jobs. |
-| *No worker has 4 free CPUs and 8 GB right now; the job starts when one does* | Normal under load: the workers are busy, with jobs or with other work, or their memory is reserved. The side sheet of a worker shows what takes its CPUs. Add workers, or use smaller sizes. |
+| *No worker has 4 free CPUs and 8 GB right now; the job starts when one does* | Normal under load: the workers are busy, with jobs or with other work, or their memory is set aside for other jobs or used right now. The side sheet of a worker shows what takes its CPUs. Add workers, or use smaller sizes. |
 | *Waiting: GitHub does not register runners for … right now (…)* | GitHub refused the last runner; the text in brackets says why (suspended app, outage, rate limit). CI-Plane tries again by itself, at the latest after five minutes. |
 | *Waiting: the GitHub App of … is not installed on the account any more* | Install the app again from the **Repositories** page. |
 | *Ignored: the repository is public and switched off* | Public repositories take jobs only after you switch them on under **Repositories**. Re-run the job afterwards. |

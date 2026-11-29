@@ -297,7 +297,7 @@ wherever it runs. Left out there is what only makes sense on a server that is sh
 | | On a worker | On a pool's machine |
 |---|---|---|
 | Registry mirror | yes | no: Docker Hub is used directly |
-| Memory limit of the size | yes | no: the machine is the job's alone |
+| Memory of the size and the slice of all runners | yes | no: the machine is the job's alone |
 | CPU priority | the worker's | no |
 | Images | pulled in advance | pulled for each runner, about 15 to 25 seconds |
 

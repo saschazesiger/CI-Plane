@@ -189,20 +189,19 @@ func TestStartRefusesForeignNames(t *testing.T) {
 }
 
 func TestParseList(t *testing.T) {
-	out := "c\tci-plane-a-1\tci-plane-a-1-runner\texited\tExited (137) 2 minutes ago\t\n" +
-		"c\tci-plane-a-1\tci-plane-a-1-dind\trunning\tUp 3 minutes\t\n" +
-		"c\tci-plane-a-2\tci-plane-a-2-runner\trunning\tUp 1 second\t4\n" +
+	out := "c\tci-plane-a-1\tci-plane-a-1-runner\texited\tExited (137) 2 minutes ago\n" +
+		"c\tci-plane-a-1\tci-plane-a-1-dind\trunning\tUp 3 minutes\n" +
+		"c\tci-plane-a-2\tci-plane-a-2-runner\trunning\tUp 1 second\n" +
 		"v\tci-plane-a-3\n" +
 		"n\tci-plane-a-3\n" +
-		"c\tsomething-else\tx\trunning\tUp\t\n" +
-		// The kernel stopped a process: in the daemon of a runner that
-		// started when the slice had been full 4 times (and is 5 now), in a
-		// runner that started after that, and in one outside the slice.
-		"c\tci-plane-a-4\tci-plane-a-4-runner\texited\tExited (0) 1 second ago\t5\n" +
-		"c\tci-plane-a-5\tci-plane-a-5-runner\texited\tExited (0) 1 second ago\t\n" +
-		"o\tci-plane-a-1\tfalse\no\tci-plane-a-2\ttrue\no\tci-plane-a-4\ttrue\no\tci-plane-a-5\ttrue\n" +
-		"o\t\ttrue\n" +
-		"s\t5\n"
+		"c\tsomething-else\tx\trunning\tUp\n" +
+		// The kernel stopped a process: while no limit inside the job was
+		// reached (the worker was full), when the job reached one, and on
+		// a worker without slices, where only Docker says so.
+		"c\tci-plane-a-4\tci-plane-a-4-runner\texited\tExited (0) 1 second ago\n" +
+		"c\tci-plane-a-5\tci-plane-a-5-runner\texited\tExited (0) 1 second ago\n" +
+		"o\tci-plane-a-1\tfalse\no\tci-plane-a-2\ttrue\no\tci-plane-a-4\ttrue\no\tci-plane-a-5\ttrue\no\t\ttrue\n" +
+		"m\tci-plane-a-1\t0\t0\nm\tci-plane-a-2\t0\t1\nm\tci-plane-a-4\t3\t1\n"
 	got := parseList(out)
 	want := []engine.Container{
 		{Runner: "ci-plane-a-1", Running: false, ExitCode: 137},

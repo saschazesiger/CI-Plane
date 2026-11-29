@@ -131,12 +131,13 @@ type RunnerSpec struct {
 	JITConfig string
 	Image     string
 	DindImage string
-	// MemMB is the memory of the size: protected for each container where
-	// the worker holds its runners in a slice of their own, and the limit
-	// of each container where it cannot. 0 = none.
+	// MemMB is the memory of the size: the minimum of the job where the
+	// worker holds each job in a slice of its own, and the limit of each
+	// container where it cannot. 0 = none.
 	MemMB int
-	// MemMaxMB is the most one container may use in the slice, and
-	// SliceMemMB what all runners of the worker together may use.
+	// MemMaxMB is the most the job may use in its slice, all its containers
+	// together, and SliceMemMB what all runners of the worker together may
+	// use. 0 = no limit.
 	MemMaxMB   int
 	SliceMemMB int
 	// CPUPriority is one of model.CPUPriorities; empty means normal. CPU is
@@ -394,6 +395,7 @@ func (e *Engine) forget(id string) {
 	delete(e.fails, "adopt:"+id)
 	delete(e.notBefore, "giveup:"+id)
 	delete(e.fails, "forge:"+id)
+	delete(e.fails, "memory:"+id)
 	e.mu.Unlock()
 }
 

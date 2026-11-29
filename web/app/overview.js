@@ -67,7 +67,7 @@ function capacityItems(workers) {
       `<div class="ds-card__row"><h3 class="ds-card__subtitle" id="cap-${w.id}-title"><a href="#/workers?open=${w.id}">${esc(w.name)}</a></h3>${workerChip(w)}</div>` +
       '<ul class="ds-kv-list ds-kv-list--bars">' +
         `<li><span>CPUs taken</span><strong>${cpus(c.usedCpus)} of ${cpus(c.cpus)}</strong>${bar(cpuShare)}</li>` +
-        `<li><span>Memory</span><strong>${gb(c.usedMemMb)} of ${gb(c.memMb)}</strong>${bar(memShare)}</li>` +
+        `<li><span>Memory set aside</span><strong>${gb(c.usedMemMb)} of ${gb(c.memMb)}</strong>${bar(memShare)}</li>` +
       '</ul>' +
       `<p class="ds-meta">Tier ${w.tier} · ${plural(c.runners, 'runner')}${w.cpuPriority && w.cpuPriority !== 'normal' ? ` · ${priorityName(w.cpuPriority).toLowerCase()} priority` : ''}${w.draining ? ' · draining' : ''}</p></section>`;
   }).join('');
@@ -123,7 +123,7 @@ export default {
       `<div class="ds-stack" id="alerts"${d.alerts.length ? '' : ' hidden'}>${alertsHtml(d.alerts)}</div>` +
       tilesHtml(d) +
       `<section class="ds-card"><div class="ds-card__row"><h2 class="ds-card__title">Capacity</h2><a class="ds-btn ds-btn--text ds-sm" href="#/workers">All workers</a></div>` +
-        '<p class="ds-muted">CPUs taken: what is busy on each worker right now, whatever uses it, plus what runners that have just started hold. Memory: what its runners reserve, of what it can give. A job goes where its size finds both free.</p>' +
+        '<p class="ds-muted">CPUs taken: what is busy on each worker right now, whatever uses it, plus what runners that have just started hold. Memory: what is set aside for its runners, the memory of their sizes, of what it can give. A job goes where its size finds both free, and its memory is also available right now.</p>' +
         `<div id="capacity-slot">${capacityHtml(d.workers)}</div></section>` +
       '<div class="ds-grid-2">' +
         `<section class="ds-card"><div class="ds-card__row"><h2 class="ds-card__title">Running and waiting</h2><a class="ds-btn ds-btn--text ds-sm" href="#/jobs">All jobs</a></div>` +

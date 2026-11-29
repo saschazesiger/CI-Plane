@@ -488,3 +488,75 @@ func TestJobOverItsOwnMemoryIsNotRunAgain(t *testing.T) {
 	}
 	r.clean(w)
 }
+
+// The runner is removed before a listing saw it end (its job has been over
+// on GitHub for half a minute): the evidence is read before its containers
+// go, and the job is run again all the same.
+func TestMemoryEvidenceIsReadBeforeCleanup(t *testing.T) {
+	r := newRig(t)
+	r.worker("alpha", 1)
+	id, run := r.running("acme/api", 1000)
+	r.world.OutOfMemory(run.Name, true)
+	r.world.Lose(run.Name) // the container is still running
+	r.pass(2)
+	r.advance(31)
+	for i := 0; i < 4 && r.job(id).Rerun != model.RerunDone; i++ {
+		r.pass(2)
+		r.advance(6)
+	}
+	if j := r.job(id); j.Rerun != model.RerunDone || r.world.Reruns[id] == 0 {
+		t.Fatalf("rerun=%q\n%s", j.Rerun, r.timeline(id))
+	}
+	if x := r.runner(run.ID); x.State != model.RunnerRemoved {
+		t.Fatalf("runner %s", x.State)
+	}
+	if n := strings.Count(r.timeline(id), "used all the memory they may"); n != 1 {
+		t.Fatalf("said %d times:\n%s", n, r.timeline(id))
+	}
+}
+
+// A job over its own limit is not run again, even when its runner crashed
+// with it.
+func TestJobOverItsOwnMemoryWithACrashedRunnerIsNotRunAgain(t *testing.T) {
+	r := newRig(t)
+	r.worker("alpha", 1)
+	id, run := r.running("acme/api", 1000)
+	r.world.OutOfMemory(run.Name, false)
+	r.world.Kill(run.Name, 137)
+	for i := 0; i < 3; i++ {
+		r.pass(2)
+		r.advance(6)
+	}
+	r.world.Lose(run.Name)
+	for i := 0; i < 3; i++ {
+		r.pass(2)
+		r.advance(6)
+	}
+	if j := r.job(id); j.Rerun != "" || len(r.world.Reruns) != 0 {
+		t.Fatalf("rerun=%q\n%s", j.Rerun, r.timeline(id))
+	}
+}
+
+// Running out of memory is what makes a worker stop answering. When it is
+// back, the runner had ended normally, but the kernel had stopped a process
+// of the job while the runners were at their limit: the job is run again.
+func TestJobBehindABrokenConnectionThatRanOutOfMemoryRunsAgain(t *testing.T) {
+	r := newRig(t)
+	w := r.worker("alpha", 1)
+	id, run := r.running("acme/api", 1000)
+	r.world.Disconnect(w.ID)
+	r.pass(1)
+	r.advance(60)
+	r.world.OutOfMemory(run.Name, true)
+	r.world.Lose(run.Name)
+	r.world.Kill(run.Name, 0)
+	r.pass(2)
+	r.world.Connect(w.ID)
+	for i := 0; i < 6 && r.job(id).Rerun != model.RerunDone; i++ {
+		r.pass(2)
+		r.advance(6)
+	}
+	if j := r.job(id); j.Rerun != model.RerunDone || !strings.Contains(r.timeline(id), "used all the memory they may") {
+		t.Fatalf("rerun=%q\n%s", j.Rerun, r.timeline(id))
+	}
+}

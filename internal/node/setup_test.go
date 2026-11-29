@@ -116,16 +116,16 @@ mkdir -p /run/sshd && /usr/sbin/sshd`)
 }
 
 // A runner never gets a CPU limit. Where the worker allows it, both
-// containers go into the slice, whose CPU weight is the priority and whose
-// memory limit holds all runners; there the memory of the size is protected
-// and the limit of one job is the limit. Elsewhere a priority is only
-// shares, and the memory of the size is the limit.
+// containers go into the slice of their job, inside the slice of all
+// runners, whose CPU weight is the priority and whose memory limit holds all
+// runners; the slice of the job has its minimum and its limit. Elsewhere a
+// priority is only shares, and the memory of the size is the limit.
 func TestStartScriptPriority(t *testing.T) {
 	spec := engine.RunnerSpec{Name: "ci-plane-w-1", Image: "runner:1", DindImage: "docker:dind", MemMB: 4096, MemMaxMB: 9000, SliceMemMB: 12000}
 	for prio, shares := range map[string]string{"": "", model.PriorityNormal: "", model.PriorityLow: " --cpu-shares 256", model.PriorityBackground: " --cpu-shares 2"} {
 		spec.CPUPriority = prio
 		s := startScript(spec)
-		want := `if [ -n "$cgp" ]; then lim="--cgroup-parent $cgp` + shares + ` --memory-reservation 4096m --memory 9000m"; else lim="` + strings.TrimSpace(shares+" --memory 4096m") + `"; fi`
+		want := `if [ -n "$cgp" ]; then lim="--cgroup-parent $js` + shares + `"; else lim="` + strings.TrimSpace(shares+" --memory 4096m") + `"; fi`
 		if strings.Contains(s, "--cpus") || !strings.Contains(s, want) {
 			t.Fatalf("priority %q: flags missing or a CPU limit set:\n%s", prio, s)
 		}
@@ -135,7 +135,8 @@ func TestStartScriptPriority(t *testing.T) {
 		if prio == "" {
 			prio = model.PriorityNormal
 		}
-		if !strings.Contains(s, "prio='"+prio+"'") || !strings.Contains(s, "smax=12582912000") || !strings.Contains(s, "set-property --runtime") {
+		if !strings.Contains(s, "prio='"+prio+"'") || !strings.Contains(s, "smax=12582912000") || !strings.Contains(s, "jmax=9437184000") ||
+			!strings.Contains(s, "jlow=4294967296") || !strings.Contains(s, "set-property --runtime") {
 			t.Fatalf("priority %s and the memory limit are not applied to the slice", prio)
 		}
 	}

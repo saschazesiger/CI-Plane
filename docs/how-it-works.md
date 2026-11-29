@@ -118,8 +118,10 @@ gets too little memory is killed.
 - **CPU is measured, never limited.** A job starts on a worker that has the CPUs of its size free *right now*, and
   may then use every CPU nothing else wants. Free is what the server really has idle, whatever keeps it busy: jobs of
   CI-Plane or anything else that runs there.
-- **Memory is reserved and limited.** The memory of the size is set aside on the worker for as long as the runner
-  exists, and it is the limit of its containers.
+- **Memory is a minimum, set aside and measured.** The memory of the size is set aside on the worker for as long as
+  the runner exists, and among the jobs the kernel takes it from the job last. It is not the job's limit: a job may
+  use more while the other jobs leave it room, up to three quarters of what the worker gives its runners. All runners of a worker
+  together never get more than that ([Memory](#-memory)).
 
 **Free CPUs.** Every five seconds a worker reports its CPU use. CI-Plane counts as busy the higher of that value and
 its average over about a minute, so a server that only pauses between two steps does not look free. A worker offers
@@ -135,12 +137,22 @@ evenly over two minutes (*A new runner holds its CPUs for* in the settings), whi
 in the measurement. After that only its real load counts: a `large` job
 that uses one CPU leaves the other seven to the next job.
 
-**Eligible** is a worker that is switched on, online (connected, healthy, enough free disk) and not draining, that
-has the free CPUs of the size, whose unreserved memory holds the size, and whose memory available right now is at
-least half the size's memory.
+**Free memory.** Memory is counted twice, and the smaller value is what a job finds:
+
+```
+set aside  = memory × 90 % − 1 GB − the memory of the sizes of its runners
+available  = memory available right now − 1 GB − memory held for new runners
+```
+
+Set aside is the promise: every runner can always get the memory of its size. Available is what the server really
+has: runners that use more than their size, and other work on the server, take from it. Like CPUs, a new runner
+holds the memory of its size until its use shows in the measurement.
+
+**Eligible** is a worker that is switched on, online (connected, healthy, enough free disk) and not draining, and
+that has the free CPUs and the free memory of the size.
 
 **Order.** The lowest **tier** with room wins; inside a tier, the worker with the largest free share
-(the smaller of the free CPU share and the unreserved memory share), which is the least busy one. Tiers let you fill
+(the smaller of the free CPU share and the free memory share), which is the least busy one. Tiers let you fill
 your own hardware first and use an expensive machine only as overflow. After a failed start, the job tries another
 worker first.
 
@@ -161,6 +173,32 @@ account. A small job may overtake a large one that does not fit yet. After five 
 a job on a worker that could hold it once the runners there are done. A worker that is busy with other work only is
 not kept free: that load may never end.
 
+## 🧠 Memory
+
+On a worker with systemd as Docker's cgroup driver on cgroup v2 (the default of current distributions), the
+runners live in one cgroup, `ciplane.slice`, and each job in a cgroup of its own inside it,
+`ciplane-<runner>.slice`. The job's cgroup holds both its containers and every container the job starts. Memory has
+three levels:
+
+| Level | Value (16 GB worker, defaults) | What the kernel does |
+|---|---|---|
+| All runners of the worker together | memory × 90 % − 1 GB: 13.4 GB | `MemoryMax` of `ciplane.slice`. The runners never take more; the server, its other services and Docker keep the rest. |
+| One job | three quarters of that: 10 GB, at least the memory of its size | `MemoryMax` of the job's slice. A job that leaks memory is stopped here, before it can push the others down to their minimum. |
+| The minimum of a job | the memory of its size | `MemoryLow` of the job's slice. When the runners together reach their limit, the kernel takes from jobs above their minimum first. |
+
+Jobs do not swap (`MemorySwapMax=0`): swapping would only make a job slow instead of stopping it. The minimum is
+kept among the jobs; when the whole server runs short, its own work goes first.
+
+When all runners together reach their limit, the kernel stops a process in the slice, normally the largest. The
+job fails, but not because of itself. The counters of the job's slice tell CI-Plane that the kernel stopped a
+process of the job while no limit inside the job was reached, and it asks GitHub to run the job again
+([Reliability](reliability.md)). The same holds when the whole server ran out of memory. A job that reaches its own
+limit (or a limit it set itself on a container it started) would only fail again; its timeline says so and
+suggests the large size. CI-Plane removes the job's slice with its containers.
+
+On other servers (cgroup v1, the `cgroupfs` driver) there is no slice: the memory of the size is the limit of each
+container, as it was before, and a job never gets more than that.
+
 ## 🧱 On the worker
 
 CI-Plane needs Docker and an SSH login on a worker, nothing else. It never installs an agent. All actions are plain
@@ -169,23 +207,24 @@ load, available memory and free disk every five seconds.
 
 | Per job | |
 |---|---|
-| `<name>-dind` | `docker:dind`, privileged, limited to the memory of the size: the Docker daemon of this job only |
+| `<name>-dind` | `docker:dind`, privileged: the Docker daemon of this job only |
 | `<name>-runner` | the runner image, unprivileged, sharing the network of its daemon (service ports answer on `localhost`) |
 | `<name>-net` | the network of the job; the registry mirror joins it |
 | `<name>-docker`, `-work`, `-run` | Docker data, the work directory and the daemon's socket, deleted with the job |
+| `ciplane-<name>.slice` | the cgroup of the job, with its minimum and its limit of memory ([Memory](#-memory)); stopped with the job |
 
 | Per worker, kept between jobs | |
 |---|---|
 | runner, `docker:dind` and `registry:2` images | pulled in advance and refreshed daily, so a runner starts in seconds |
 | `ci-plane-externals-<image>` | a read-only copy of the runner's tools, shared by all jobs, which container jobs need |
 | `ci-plane-mirror` | a pull-through cache for Docker Hub, emptied when it grows past its cap |
-| `ciplane.slice` | only with a CPU priority other than *normal*: the cgroup of the runners, which carries the priority |
+| `ciplane.slice` | the cgroup of all runners, which carries the memory limit of all of them and the CPU priority; where systemd is Docker's cgroup driver on cgroup v2 |
 
 CI-Plane only creates and removes Docker objects named `ci-plane-*` that carry a `ci-plane.*` label. Whatever else
 runs on the server is left alone.
 
 On a pool's machine the relay workflow starts the same two containers with the same script, without the registry
-mirror, the memory limit and the CPU priority ([Pools](pools.md#-the-same-environment-everywhere)).
+mirror, the slice with its memory limit and the CPU priority ([Pools](pools.md#-the-same-environment-everywhere)).
 
 ## 📐 Design decisions
 
@@ -198,8 +237,11 @@ mirror, the memory limit and the CPU priority ([Pools](pools.md#-the-same-enviro
   and a public app could be installed by strangers. See [GitHub](github.md#-the-github-app).
 - **No CPU limit.** A limit would leave CPUs idle while jobs wait, and would still not protect the other work of a
   server from a job that uses its full limit. Placing by measured load and a priority per worker do both.
-- **Memory limit per container, not per job.** A job is two containers, and each gets the memory of the size as its
-  limit. See [Security](security.md#-resource-limits).
+- **Memory as a minimum, not a limit.** A fixed limit per job has to be set for the job's largest moment, so most of
+  the time memory sits set aside and unused, and few jobs fit on a worker. A minimum per job and one limit for all
+  runners together let jobs share the memory, while the server stays safe. The price: when several jobs need much at
+  once, one of them is stopped; it is run again. Setting the job's cgroup takes one short privileged container per
+  job, and one to stop it. See [Memory](#-memory).
 - **A slow check stays.** Webhooks are the fast path; once a minute CI-Plane compares its state with GitHub, and
   every five minutes it asks GitHub to redeliver failed webhooks. This is a safety net, not a way to run without
   the tunnel.

@@ -132,7 +132,7 @@ flowchart LR
 ```
 
 GitHub sends a `workflow_job` webhook through a Cloudflare tunnel, so CI-Plane needs no open port. CI-Plane matches the
-labels, picks the worker that has the CPUs of the size free and is least busy, reserves the memory there and registers a just-in-time runner that is valid
+labels, picks the worker that has the CPUs and the memory of the size free and is least busy, sets that memory aside there as the job's minimum and registers a just-in-time runner that is valid
 for one job. Over SSH it starts two containers on that worker: a Docker daemon for this job and the runner. When the
 job is over, both containers and their volumes are removed. Every step is written to SQLite before it is carried out,
 and a check against GitHub every minute catches anything a webhook missed.

@@ -33,7 +33,7 @@ job on.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| Standard | 4 CPUs, 8 GB | A job without a size label. CPUs that must be free on a worker for it to start (not a limit), and memory that is reserved for it and is the limit of each of its containers. 0.5 to 256 CPUs, 0.5 to 1024 GB. |
+| Standard | 4 CPUs, 8 GB | A job without a size label. CPUs that must be free on a worker for it to start (not a limit), and memory that is set aside for it as its minimum. Where the worker has the slice, a job may use more while others leave it room ([Memory](how-it-works.md#-memory)); elsewhere it is the limit of each of its containers. 0.5 to 256 CPUs, 0.5 to 1024 GB. |
 | Large | 8 CPUs, 16 GB | A job with the label `large`. The same ranges; at least the memory of standard. |
 
 On a [pool](pools.md) the size chooses the machine; these values apply on workers only. The labels of earlier

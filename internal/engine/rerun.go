@@ -40,6 +40,27 @@ func (e *Engine) lost(r model.Runner, what string) {
 // outOfMemory is why a job whose worker ran out of memory is run again.
 const outOfMemory = "its worker ran out of memory while it ran"
 
+// memoryChecked reports whether the containers of a runner were looked at
+// for processes the kernel stopped.
+func (e *Engine) memoryChecked(runnerID string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.fails["memory:"+runnerID] < 0
+}
+
+// memoryEvidence looks once at the ended containers of a runner that ran a
+// job: did the kernel stop a process of the job for lack of memory? A
+// restart looks again; what killedForMemory stores makes that harmless.
+func (e *Engine) memoryEvidence(r model.Runner, w model.Worker, c Container) {
+	e.mu.Lock()
+	seen := e.fails["memory:"+r.ID] < 0
+	e.fails["memory:"+r.ID] = -1
+	e.mu.Unlock()
+	if !seen && c.OOMKilled {
+		e.killedForMemory(r, w, c.MemoryFull)
+	}
+}
+
 // killedForMemory notes that the kernel stopped a process of the job of a
 // runner for lack of memory. When all runners of the worker together were
 // at their limit, the job is not to blame and is run again; when the job
@@ -65,7 +86,7 @@ func (e *Engine) killedForMemory(r model.Runner, w model.Worker, full bool) {
 			e.wantRerun(tx, &job, outOfMemory)
 		default:
 			msg := "The runners on " + w.Name + " together used all the memory they may, and the kernel stopped a process of this job"
-			if job.State == model.JobCompleted {
+			if job.State == model.JobCompleted && (job.Rerun == "" || job.Rerun == model.RerunFailed) {
 				msg += "; the job ended with " + job.Conclusion + " all the same and is not run again"
 			}
 			event(tx, model.LevelInfo, "job.memory", msg, job.ID, r.ID, r.WorkerID)
@@ -172,7 +193,13 @@ func (e *Engine) verdict(ctx context.Context, j model.Job) time.Duration {
 		}
 		lost, why = true, "its runner on "+w.Name+" did not end normally while the worker was unreachable"
 		for _, c := range list {
-			if c.Runner == r.Name && !c.Running && c.ExitCode == 0 {
+			switch {
+			case c.Runner != r.Name:
+			case c.OOMKilled && c.MemoryFull:
+				// Running short of memory is what makes a worker stop
+				// answering; the runner then reports the failure itself.
+				why = "the runners on " + w.Name + " together used all the memory they may, and the kernel stopped a process of the job"
+			case !c.Running && c.ExitCode == 0:
 				lost = false // the runner reported the result and left
 			}
 		}

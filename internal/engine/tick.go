@@ -759,6 +759,23 @@ func (e *Engine) clean(ctx context.Context, r model.Runner) time.Duration {
 		}
 		e.mu.Unlock()
 	}
+	if haveWorker && !model.IsPool(w.ID) && r.BusyAt != 0 && !e.memoryChecked(r.ID) {
+		// Whether the kernel stopped a process of its job for lack of
+		// memory, and why, goes with its containers and its slice. The
+		// runner may be removed before a listing saw it end: its job was
+		// over on GitHub, or its worker was away.
+		list, err := e.fleetOf(w.ID).List(ctx, w)
+		if err != nil {
+			return retry("worker", err)
+		}
+		c := Container{Runner: r.Name}
+		for _, x := range list {
+			if x.Runner == r.Name {
+				c = x
+			}
+		}
+		e.memoryEvidence(r, w, c)
+	}
 	if haveWorker {
 		if err := e.fleetOf(w.ID).Remove(ctx, w, r.Name); err != nil {
 			return retry("worker", err)
@@ -886,11 +903,15 @@ func (e *Engine) compareContainers(ctx context.Context, w model.Worker, list []C
 			// runner may have served a job CI-Plane does not know.
 			e.fail(r.ID, "the runner stopped without taking a job: "+what, crashed, true)
 		case model.RunnerBusy:
-			if ok && c.OOMKilled {
-				e.killedForMemory(r, w, c.MemoryFull)
+			if ok {
+				e.memoryEvidence(r, w, c)
 			}
 			if crashed {
-				e.lost(r, what)
+				// A job that reached its own memory limit would only fail
+				// again, however its runner ended.
+				if !c.OOMKilled || c.MemoryFull {
+					e.lost(r, what)
+				}
 				e.toCleaning(r.ID, "the runner stopped while its job ran: "+what, "The runner stopped while its job ran; removing what is left of it")
 			} else {
 				e.toCleaning(r.ID, "", "The runner finished its job and exited")

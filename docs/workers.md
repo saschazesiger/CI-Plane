@@ -12,14 +12,15 @@ plain `docker` commands there. Nothing else is installed.
 |---|---|
 | CPU | x86_64 (amd64). Other architectures are refused when you connect: *"This server is aarch64; CI-Plane runs runners on x86_64 (amd64) servers only."* |
 | System | Linux. The setup command is made for Ubuntu and Debian (an opt-in test covers Ubuntu 24.04 and Debian 13); it installs Docker with `get.docker.com`, which supports the common distributions. |
-| Docker | A normal (rootful) Docker Engine that can run privileged containers and set memory limits. For a CPU priority other than *normal* to hold against everything on the server: cgroup v2 with systemd as Docker's cgroup driver, the default of current distributions. Installed by the setup command if missing. |
+| Docker | A normal (rootful) Docker Engine that can run privileged containers and set memory limits. For jobs to share memory under one limit for all of them, and for a CPU priority other than *normal* to hold against everything on the server: cgroup v2 with systemd as Docker's cgroup driver, the default of current distributions. Installed by the setup command if missing. |
 | SSH | An SSH server reachable from CI-Plane: on your network, over a VPN, or on a public address. Any port. |
 | Internet | To pull images: `ghcr.io/actions/actions-runner`, `docker:dind`, `registry:2`, and whatever your jobs pull. |
 | Disk | The filesystem that holds Docker's data needs more than the threshold (15 GB by default) free, plus room for the jobs. |
 | Root | Once, to paste the setup command. CI-Plane itself logs in as the user `ci-plane`. |
 
 Size the machine for the jobs: a worker with 16 CPUs and 64 GB offers 14.4 CPUs and 56.6 GB after the default reserve
-of 10 % and 1 GB. Memory is reserved per job, so it holds seven standard jobs (8 GB each) at most. CPUs are not
+of 10 % and 1 GB. The memory of a size is set aside per job as its minimum, so it holds seven standard jobs (8 GB
+each) at most, and fewer when they really use more ([Memory](how-it-works.md#-memory)). CPUs are not
 reserved: a job starts when the CPUs of its size are free at that moment, so how many jobs run side by side depends
 on what they, and everything else on the server, really use. A worker with 8 CPUs offers 7.2 and cannot start a
 `large` job (8 free CPUs) with the default values; that needs about 10 CPUs and 20 GB of memory, or a smaller
@@ -147,16 +148,17 @@ Jobs are never limited in CPU. Two things keep them from getting in the way of w
 A priority is not a limit: on an idle server a background job is as fast as any other. On a server that stays fully
 busy, a background job that already runs gets close to nothing until the load ends, and may run into its time limit.
 
-How it works: with *low* or *background*, the containers of the runners are put into a cgroup of their own,
-`ciplane.slice`, at the top of the hierarchy next to `system.slice` and `user.slice`. Its weight therefore holds
+How it works: the containers of the runners are put into a cgroup of their own, `ciplane.slice`, at the top of the
+hierarchy next to `system.slice` and `user.slice`; it also carries the memory limit of all runners together. Its weight therefore holds
 against everything on the server, not only against other containers. *Low* is `CPUWeight=25` (everything else has
 100), *background* is `CPUWeight=idle` (Linux 5.15 and systemd 252 or later; the lowest weight on older systems).
 Containers that a job starts run inside the job's Docker daemon and so inside the same slice.
 
-The slice is set through systemd (`systemctl set-property --runtime`), because systemd writes its own values back
-over anything written into the cgroup directly. Whenever a runner starts, CI-Plane reads the cgroup; only if the
-priority is not as wanted (the first time, and after a reboot) it runs one short privileged container named
-`ci-plane-…-priority` that calls `systemctl` on the server. Nothing is written that survives a reboot.
+The slices are set through systemd (`systemctl set-property --runtime`), because systemd writes its own values back
+over anything written into the cgroup directly. One short privileged container named `ci-plane-…-slice` calls
+`systemctl` on the server: once per job, for the job's own slice, and once to stop it afterwards. Whenever a runner
+starts, CI-Plane also reads the cgroup of `ciplane.slice`, and sets it the same way only if the priority or the memory
+limit is not as wanted (the first time, and after a reboot). Nothing is written that survives a reboot.
 
 | Server | What a priority does |
 |---|---|
@@ -164,11 +166,12 @@ priority is not as wanted (the first time, and after a reboot) it runs one short
 | anything else (cgroup v1, the `cgroupfs` driver) | the runners get Docker's `--cpu-shares` only (256 for *low*, 2 for *background*), which ranks them below other containers and services, but not reliably below programs started in a login session |
 
 Check with `docker info --format '{{.CgroupDriver}} {{.CgroupVersion}}'`; it should print `systemd 2`. If the
-priority cannot be set on such a server, the runner does not start and the job's timeline says why.
+slices cannot be set on such a server, a runner of priority *normal* starts without them, as on a server without
+systemd; with *low* or *background* the runner does not start and the job's timeline says why.
 
 ## 🔍 What CI-Plane sees
 
-The side sheet of a worker shows its state and why, the CPUs taken (busy now and held for new runners), reserved and live memory, disk, its CPU priority, Docker version, the
+The side sheet of a worker shows its state and why, the CPUs taken (busy now and held for new runners), memory set aside and in use, disk, its CPU priority, Docker version, the
 pinned host key, the latest runners and recent events.
 
 | State | Meaning |

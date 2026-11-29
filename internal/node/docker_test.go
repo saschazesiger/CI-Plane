@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"os/exec"
 	"strings"
@@ -184,28 +185,30 @@ func TestDockerRecipe(t *testing.T) {
 			if out := dockerOut(t, "exec", mirrorName, "wget", "-qO-", "http://localhost:5000/v2/_catalog"); !strings.Contains(out, "library/hello-world") {
 				t.Fatalf("mirror not used: %s", out)
 			}
-			// CPU is never limited: it only has a priority. In the slice, the
-			// memory of the size is protected and a job may grow up to its
-			// limit; outside, the memory of the size is the limit.
+			// CPU is never limited: it only has a priority. In the slice of
+			// the job, the slice holds its memory; outside, the memory of the
+			// size is the limit of each container.
 			shares := map[string]string{model.PriorityBackground: "2", model.PriorityLow: "256"}[prio]
-			lim := dockerOut(t, "inspect", "-f", "{{.HostConfig.NanoCpus}} {{.HostConfig.CpuShares}} {{.HostConfig.Memory}} {{.HostConfig.MemoryReservation}} {{.HostConfig.Privileged}}", name+"-dind", name+"-runner")
+			lim := dockerOut(t, "inspect", "-f", "{{.HostConfig.NanoCpus}} {{.HostConfig.CpuShares}} {{.HostConfig.Memory}} {{.HostConfig.Privileged}}", name+"-dind", name+"-runner")
 			driver := dockerOut(t, "info", "--format", "{{.CgroupDriver}} {{.CgroupVersion}}")
-			want := "0 " + shares + " 2147483648 0 true\n0 " + shares + " 2147483648 0 false\n"
+			want := "0 " + shares + " 2147483648 true\n0 " + shares + " 2147483648 false\n"
 			if driver == "systemd 2\n" {
-				want = "0 " + shares + " 3221225472 2147483648 true\n0 " + shares + " 3221225472 2147483648 false\n"
+				want = "0 " + shares + " 0 true\n0 " + shares + " 0 false\n"
 			}
 			if lim != want {
 				t.Fatalf("limits: %q, want %q", lim, want)
 			}
+			js := "ciplane-" + strings.ReplaceAll(name, "-", "") + ".slice"
 			if driver == "systemd 2\n" {
-				if max, _ := os.ReadFile("/sys/fs/cgroup/" + cgroupSlice + "/memory.max"); strings.TrimSpace(string(max)) != "8589934592" {
-					t.Fatalf("memory.max of the slice: %q", max)
+				read := func(f string) string { b, _ := os.ReadFile("/sys/fs/cgroup/" + f); return strings.TrimSpace(string(b)) }
+				if got := read(cgroupSlice + "/memory.max"); got != "8589934592" {
+					t.Fatalf("memory.max of the slice: %q", got)
 				}
-				if base := dockerOut(t, "inspect", "-f", `{{index .Config.Labels "`+labelOOMBase+`"}}`, name+"-runner"); strings.TrimSpace(base) == "" {
-					t.Fatal("the runner does not carry the count of the slice")
+				if got := read(cgroupSlice+"/"+js+"/memory.max") + " " + read(cgroupSlice+"/"+js+"/memory.low"); got != "3221225472 2147483648" {
+					t.Fatalf("memory.max and memory.low of the slice of the job: %q", got)
 				}
 				parents := dockerOut(t, "inspect", "-f", "{{.HostConfig.CgroupParent}}", name+"-dind", name+"-runner")
-				if parents != cgroupSlice+"\n"+cgroupSlice+"\n" {
+				if parents != js+"\n"+js+"\n" {
 					t.Fatalf("cgroup parents: %q", parents)
 				}
 				idle, _ := os.ReadFile("/sys/fs/cgroup/" + cgroupSlice + "/cpu.idle")
@@ -230,40 +233,60 @@ func TestDockerRecipe(t *testing.T) {
 		})
 	}
 
-	// A job that reaches the limit of one job: the kernel stops the process,
-	// the runner goes on, and the listing says so after it exited.
-	t.Run("out of memory", func(t *testing.T) {
-		if dockerOut(t, "info", "--format", "{{.CgroupDriver}} {{.CgroupVersion}}") != "systemd 2\n" {
-			t.Skip("needs the slice")
-		}
-		name := randName("ci-plane-test-")
-		spec := engine.RunnerSpec{Name: name, JITConfig: randName("fake-jit-config-"), Image: stubImage, DindImage: set.DindImage,
-			MemMB: 128, MemMaxMB: 192, SliceMemMB: 8192}
-		defer m.Remove(context.Background(), w, name)
-		if err := m.Start(ctx, w, spec); err != nil {
-			t.Fatalf("Start: %v", err)
-		}
-		// The priority normal puts the slice back to the default weight.
-		idle, _ := os.ReadFile("/sys/fs/cgroup/" + cgroupSlice + "/cpu.idle")
-		weight, _ := os.ReadFile("/sys/fs/cgroup/" + cgroupSlice + "/cpu.weight")
-		if got := strings.TrimSpace(string(idle)) + " " + strings.TrimSpace(string(weight)); got != "0 "+normalWeight {
-			t.Fatalf("cpu.idle and cpu.weight of the slice are %q", got)
-		}
-		out, _ := exec.Command("docker", "exec", name+"-runner", "sh", "-c", "( tail /dev/zero ) || echo killed").CombinedOutput()
-		if !strings.Contains(string(out), "killed") {
-			t.Fatalf("the process was not stopped: %s", out)
-		}
-		dockerOut(t, "stop", "-t", "1", name+"-runner")
-		list, err := m.List(ctx, w)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, c := range list {
-			if c.Runner == name && (!c.OOMKilled || c.MemoryFull || c.Running) {
-				t.Fatalf("listed as %+v", c)
+	// The kernel stops a process of a job: because the job reached its own
+	// limit, or because all runners together reached theirs. The runner goes
+	// on, and the listing tells the two apart after it exited.
+	for _, full := range []bool{false, true} {
+		t.Run(fmt.Sprintf("out of memory, worker full %v", full), func(t *testing.T) {
+			if dockerOut(t, "info", "--format", "{{.CgroupDriver}} {{.CgroupVersion}}") != "systemd 2\n" {
+				t.Skip("needs the slice")
 			}
-		}
-	})
+			name := randName("ci-plane-test-")
+			spec := engine.RunnerSpec{Name: name, JITConfig: randName("fake-jit-config-"), Image: stubImage, DindImage: set.DindImage,
+				MemMB: 128, MemMaxMB: 256, SliceMemMB: 8192}
+			if full {
+				spec.MemMaxMB, spec.SliceMemMB = 2048, 512
+			}
+			defer m.Remove(context.Background(), w, name)
+			if err := m.Start(ctx, w, spec); err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+			// The priority normal puts the slice back to the default weight.
+			idle, _ := os.ReadFile("/sys/fs/cgroup/" + cgroupSlice + "/cpu.idle")
+			weight, _ := os.ReadFile("/sys/fs/cgroup/" + cgroupSlice + "/cpu.weight")
+			if got := strings.TrimSpace(string(idle)) + " " + strings.TrimSpace(string(weight)); got != "0 "+normalWeight {
+				t.Fatalf("cpu.idle and cpu.weight of the slice are %q", got)
+			}
+			out, _ := exec.Command("docker", "exec", name+"-runner", "sh", "-c", "( tail /dev/zero ) || echo killed").CombinedOutput()
+			if !strings.Contains(string(out), "killed") {
+				t.Fatalf("the process was not stopped: %s", out)
+			}
+			dockerOut(t, "stop", "-t", "1", name+"-runner")
+			list, err := m.List(ctx, w)
+			if err != nil {
+				t.Fatal(err)
+			}
+			seen := false
+			for _, c := range list {
+				if c.Runner == name {
+					seen = true
+					if !c.OOMKilled || c.MemoryFull != full || c.Running {
+						t.Fatalf("listed as %+v", c)
+					}
+				}
+			}
+			if !seen {
+				t.Fatal("not listed")
+			}
+			// Remove stops the slice of the job.
+			if err := m.Remove(ctx, w, name); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat("/sys/fs/cgroup/" + cgroupSlice + "/ciplane-" + strings.ReplaceAll(name, "-", "") + ".slice"); err == nil {
+				t.Fatal("the slice of the job is still there")
+			}
+		})
+	}
 
 	t.Run("real runner exits", func(t *testing.T) {
 		name := randName("ci-plane-test-")

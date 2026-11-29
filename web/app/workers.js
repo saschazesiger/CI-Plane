@@ -189,12 +189,12 @@ function sheetHtml(d) {
     '<h3 class="ds-card__subtitle">Capacity</h3>' +
     '<ul class="ds-kv-list ds-kv-list--bars">' +
       `<li><span>CPUs taken</span><strong>${cpus(c.usedCpus)} of ${cpus(c.cpus)}</strong>${bar(share(c.usedCpus, c.cpus))}</li>` +
-      `<li><span>Memory reserved</span><strong>${gb(c.usedMemMb)} of ${gb(c.memMb)}</strong>${bar(share(c.usedMemMb, c.memMb))}</li>` +
+      `<li><span>Memory set aside</span><strong>${gb(c.usedMemMb)} of ${gb(c.memMb)}</strong>${bar(share(c.usedMemMb, c.memMb))}</li>` +
       `<li><span>CPU in use now</span><strong>${t.cpuText}</strong>${bar(t.cpu)}</li>` +
       `<li><span>Memory in use now</span><strong>${t.memText}</strong>${bar(t.mem)}</li>` +
       `<li><span>Disk used</span><strong>${t.diskText}${t.diskFree ? `, ${t.diskFree}` : ''}</strong>${bar(t.disk)}</li>` +
     '</ul>' +
-    `<p class="ds-meta">CPUs taken: ${cpus(c.busyCpus)} busy right now, whatever uses them, and ${cpus(c.heldCpus)} held for runners that have just started. Memory is reserved by each runner for its size; the rest is kept for the system. A worker takes a job only when the free CPUs and the memory of its size are there.</p>` +
+    `<p class="ds-meta">CPUs taken: ${cpus(c.busyCpus)} busy right now, whatever uses them, and ${cpus(c.heldCpus)} held for runners that have just started. Memory: each runner has the memory of its size set aside and may use more while the others leave it room; all runners together never get more than the worker gives them, the rest is kept for the system. A worker takes a job only when the free CPUs and the memory of its size are there, set aside and available right now.</p>` +
     `<dl class="ds-facts ds-facts--rows">${facts.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>` +
     '<h3 class="ds-card__subtitle">Latest runners</h3>' +
     (d.runners.length ? `<ul class="ds-list" aria-label="Latest runners">${d.runners.map((r) =>

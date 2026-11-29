@@ -104,21 +104,23 @@ mount the host's disks and leave the container. That is why the trust model abov
 
 ## 📏 Resource limits
 
-**Memory** of a job's size is enforced with Docker's `--memory` on **each** of its two containers, the runner and
-its Docker daemon. Steps run in one or the other (a `run:` step in the runner, a container or `docker build` in the
-daemon), so real use rarely exceeds the size. The worst case is **twice the size**, when both are full at once.
-CI-Plane keeps a reserve per worker (10 % and 1 GB by default) and only places a job when at least half of the
-size's memory is really available at that moment. One shared limit for both containers would need root on the worker
-and is on the roadmap.
+**Memory** of all runners of a worker together is limited by the cgroup `ciplane.slice` (`MemoryMax`): by default the
+worker's memory minus 10 % and 1 GB. Each job has a cgroup of its own inside it, for both its containers and whatever
+it starts, which may use up to three quarters of that and keeps the memory of its size as a minimum (`MemoryLow`).
+Whatever a job does, the server keeps its reserve. On a server without the slice (cgroup v1, the `cgroupfs` driver), the memory of the size is
+the `--memory` limit of each container instead; the worst case there is twice the size, when both are full at once.
+See [How it works](how-it-works.md#-memory).
 
 **CPU** is not limited: a job may use every CPU of the worker that nothing else wants. What protects the other work
 of a server is the placement (a job only starts where the CPUs of its size are idle) and the
 [CPU priority](workers.md#-cpu-priority) of the worker. The priority guards against load, not against an attack: a job runs
 privileged and can change anything on the worker, its priority included.
 
-With a priority other than *normal*, CI-Plane starts one more kind of privileged container on the worker: for about
-a second, sharing the host's process namespace, to run `systemctl set-property --runtime ciplane.slice CPUWeight=…`
-on the server. It runs a fixed command with no input from a job, and only when the priority is not set yet. It needs
+Where the slices are used, CI-Plane starts one more kind of privileged container on the worker, `ci-plane-…-slice`:
+for about a second, sharing the host's process namespace, to run `systemctl` on the server. Once per job it sets the
+job's cgroup (`MemoryMax`, `MemoryLow`, `MemorySwapMax`) and once it stops it; `ciplane.slice` (`CPUWeight`,
+`MemoryMax`) only when its cgroup does not show these values yet (the first time, after a reboot, and when the priority
+or the memory of the worker changed). It runs fixed commands with no input from a job. It needs
 no right the SSH user does not already have through Docker.
 
 Disk is not limited per job. A worker under the free-disk threshold takes no jobs until space is back.

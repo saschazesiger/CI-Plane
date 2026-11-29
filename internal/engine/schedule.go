@@ -88,9 +88,9 @@ func Allocatable(set model.Settings, w model.Worker) Capacity {
 const jobMemShare = 0.75
 
 // MemoryLimits returns what all runners of a worker may use together, and
-// the most one container of a runner with memMB may use, both in MB. 0 =
-// unknown, no limit.
-func MemoryLimits(set model.Settings, w model.Worker, memMB int) (slice, perContainer int) {
+// the most the job of a runner with memMB may use, both in MB. 0 = unknown,
+// no limit.
+func MemoryLimits(set model.Settings, w model.Worker, memMB int) (slice, perJob int) {
 	slice = Allocatable(set, w).MemMB
 	if slice <= 0 || memMB <= 0 {
 		return 0, 0
@@ -163,7 +163,7 @@ func (s *snapshot) available(w model.Worker) bool {
 func (s *snapshot) pick(z model.Size, caps map[int64]Capacity, skip map[int64]bool) (model.Worker, bool, string) {
 	var best model.Worker
 	found, bestShare := false, -1.0
-	anyAvailable, anyLargeEnough := false, false
+	anyAvailable, anyLargeEnough, memShort := false, false, false
 	for _, w := range s.workers { // ordered by tier, then position
 		if !s.available(w) {
 			continue
@@ -174,7 +174,15 @@ func (s *snapshot) pick(z model.Size, caps map[int64]Capacity, skip map[int64]bo
 			continue
 		}
 		anyLargeEnough = true
-		if skip[w.ID] || !c.Fits(z) {
+		if skip[w.ID] {
+			continue
+		}
+		if !c.Fits(z) {
+			// Set aside, CPUs and all, it would fit; only what the server
+			// has available right now is too little.
+			if (Capacity{CPUs: c.CPUs, UsedCPUs: c.UsedCPUs, MemMB: c.MemMB, UsedMemMB: c.UsedMemMB, AvailMemMB: -1}).Fits(z) {
+				memShort = true
+			}
 			continue
 		}
 		if found && w.Tier > best.Tier {
@@ -193,6 +201,9 @@ func (s *snapshot) pick(z model.Size, caps map[int64]Capacity, skip map[int64]bo
 		return best, false, "No worker is available: all are switched off, draining or offline"
 	case !anyLargeEnough:
 		return best, false, fmt.Sprintf("No worker is large enough for %s (%g free CPUs, %g GB)", z.Name, z.CPUs, float64(z.MemMB)/1024)
+	}
+	if memShort {
+		return best, false, fmt.Sprintf("No worker has %g GB of memory available right now: jobs that use more than their minimum, or other work on the servers, use it; the job starts when one does", float64(z.MemMB)/1024)
 	}
 	return best, false, fmt.Sprintf("No worker has %g free CPUs and %g GB right now; the job starts when one does", z.CPUs, float64(z.MemMB)/1024)
 }
