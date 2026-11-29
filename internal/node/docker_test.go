@@ -341,6 +341,16 @@ func TestDockerRecipe(t *testing.T) {
 		// emptied once over its cap and runs again afterwards.
 		dockerOut(t, "volume", "create", "--label", labelRole+"=externals", "ci-plane-externals-000000000000")
 		dockerOut(t, "exec", mirrorName, "sh", "-c", "dd if=/dev/zero of=/var/lib/registry/filler bs=1M count=3 2>/dev/null")
+		// The slice of a job whose runner is gone and whose removal could
+		// not stop it; and one set a moment ago, for a runner that starts.
+		for _, u := range []string{"ciplane-ciplanetestold.slice", "ciplane-ciplanetestnew.slice"} {
+			if out, err := exec.Command("systemctl", "set-property", "--runtime", u, "MemoryMax=1G").CombinedOutput(); err != nil {
+				t.Skipf("no systemd here: %v %s", err, out)
+			}
+			exec.Command("systemctl", "start", u).Run()
+			defer exec.Command("sh", "-c", "systemctl stop "+u+"; systemctl revert "+u).Run()
+		}
+		exec.Command("touch", "-d", "-20 minutes", "/run/systemd/system.control/ciplane-ciplanetestold.slice.d").Run()
 		small := set
 		small.MirrorCapMB = 1
 		_ = m.st.Tx(func(tx *store.Tx) error { return tx.SaveSettings(small) })
@@ -352,9 +362,16 @@ func TestDockerRecipe(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Logf("Cleanup: %s", sum)
-		if !strings.Contains(sum, "volume") || !strings.Contains(sum, "emptied the registry mirror") {
+		if !strings.Contains(sum, "volume") || !strings.Contains(sum, "emptied the registry mirror") || !strings.Contains(sum, "1 slice of old jobs") {
 			t.Fatalf("summary %q", sum)
 		}
+		if _, err := os.Stat("/run/systemd/system.control/ciplane-ciplanetestold.slice.d"); err == nil {
+			t.Fatal("the old slice is still set")
+		}
+		if _, err := os.Stat("/run/systemd/system.control/ciplane-ciplanetestnew.slice.d"); err != nil {
+			t.Fatal("the new slice was stopped")
+		}
+		exec.Command("sh", "-c", "systemctl stop ciplane-ciplanetestnew.slice; systemctl revert ciplane-ciplanetestnew.slice").Run()
 		if out := dockerOut(t, "inspect", "-f", "{{.State.Running}}", mirrorName); out != "true\n" {
 			t.Fatal("mirror not running after cleanup")
 		}

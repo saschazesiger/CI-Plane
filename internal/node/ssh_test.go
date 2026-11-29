@@ -207,7 +207,7 @@ func TestParseList(t *testing.T) {
 		{Runner: "ci-plane-a-1", Running: false, ExitCode: 137},
 		{Runner: "ci-plane-a-2", Running: true, OOMKilled: true, MemoryFull: true},
 		{Runner: "ci-plane-a-3"},
-		{Runner: "ci-plane-a-4", OOMKilled: true},
+		{Runner: "ci-plane-a-4", OOMKilled: true, OverLimit: true},
 		{Runner: "ci-plane-a-5", OOMKilled: true},
 	}
 	if len(got) != len(want) {

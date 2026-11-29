@@ -79,6 +79,27 @@ func (m *Manager) janitorLoop(ctx context.Context, c *conn) {
 
 const nothingFreed = "Nothing to free; the registry mirror runs"
 
+// sliceSweep stops the slices of jobs whose runner is gone, which Remove
+// could not stop (the image of its helper could not be pulled, say), and
+// forgets their values. A slice is only old when its values were set more
+// than ten minutes ago and nothing runs in it: a runner that is starting
+// sets them a moment before its containers exist.
+const sliceSweep = `n=ci-plane-janitor
+keep=$(for x in $(docker ps -a --filter label=` + labelRunner + ` --format '{{.Label "` + labelRunner + `"}}' | sort -u); do printf 'ciplane-%s.slice\n' "$(printf %s "$x" | tr -cd 'a-zA-Z0-9')"; done)
+old=
+for d in $(find /run/systemd/system.control -maxdepth 1 -name 'ciplane-*.slice.d' -mmin +10 2>/dev/null); do
+  u=$(basename "$d" .d)
+  if printf '%s\n' "$keep" | grep -qxF "$u"; then continue; fi
+  if grep -qs '^populated 1' "/sys/fs/cgroup/` + cgroupSlice + `/$u/cgroup.events"; then continue; fi
+  old="$old $u"
+done
+if [ -n "$old" ]; then
+  docker rm -f "$n-slice" >/dev/null 2>&1 || :
+  ` + onHost + `sh -c 'for u; do systemctl stop "$u"; systemctl revert "$u"; done' sh $old >/dev/null 2>&1
+  for u in $old; do echo "stopped $u"; done
+fi
+`
+
 // Cleanup implements api.Workers.
 func (m *Manager) Cleanup(ctx context.Context, w model.Worker) (string, error) {
 	j := m.janitorOf(w.ID)
@@ -91,6 +112,7 @@ func (m *Manager) Cleanup(ctx context.Context, w model.Worker) (string, error) {
 		images     int
 		volumes    int
 		emptied    bool
+		oldSlices  int
 		problems   []string
 		ourImages  = []string{set.RunnerImage, set.DindImage, set.MirrorImage}
 		currentIDs = map[string]bool{}
@@ -173,6 +195,11 @@ done`, "")
 	if _, err := m.sh(ctx, w, "set -e\nmimg="+q(set.MirrorImage)+"\n"+mirrorScript, ""); err != nil {
 		fail("starting the registry mirror", err)
 	}
+	if out, err := m.sh(ctx, w, "set -e\ndind="+q(set.DindImage)+"\n"+sliceSweep, ""); err != nil {
+		fail("removing slices of old jobs", err)
+	} else {
+		oldSlices += strings.Count(out, "stopped ")
+	}
 
 	var parts []string
 	if images > 0 {
@@ -183,6 +210,9 @@ done`, "")
 	}
 	if emptied {
 		parts = append(parts, "emptied the registry mirror")
+	}
+	if oldSlices > 0 {
+		parts = append(parts, plural(oldSlices, "slice")+" of old jobs")
 	}
 	sum := nothingFreed
 	if len(parts) > 0 {

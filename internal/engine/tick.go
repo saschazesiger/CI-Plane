@@ -774,7 +774,9 @@ func (e *Engine) clean(ctx context.Context, r model.Runner) time.Duration {
 				c = x
 			}
 		}
-		e.memoryEvidence(r, w, c)
+		if err := e.memoryEvidence(r, w, c); err != nil {
+			return retry("store", err)
+		}
 	}
 	if haveWorker {
 		if err := e.fleetOf(w.ID).Remove(ctx, w, r.Name); err != nil {
@@ -904,12 +906,13 @@ func (e *Engine) compareContainers(ctx context.Context, w model.Worker, list []C
 			e.fail(r.ID, "the runner stopped without taking a job: "+what, crashed, true)
 		case model.RunnerBusy:
 			if ok {
-				e.memoryEvidence(r, w, c)
+				// A failed write leaves it to the cleanup to look again.
+				_ = e.memoryEvidence(r, w, c)
 			}
 			if crashed {
-				// A job that reached its own memory limit would only fail
+				// A job that reached a limit inside itself would only fail
 				// again, however its runner ended.
-				if !c.OOMKilled || c.MemoryFull {
+				if !c.OverLimit {
 					e.lost(r, what)
 				}
 				e.toCleaning(r.ID, "the runner stopped while its job ran: "+what, "The runner stopped while its job ran; removing what is left of it")

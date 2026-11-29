@@ -49,51 +49,94 @@ func (e *Engine) memoryChecked(runnerID string) bool {
 }
 
 // memoryEvidence looks once at the ended containers of a runner that ran a
-// job: did the kernel stop a process of the job for lack of memory? A
-// restart looks again; what killedForMemory stores makes that harmless.
-func (e *Engine) memoryEvidence(r model.Runner, w model.Worker, c Container) {
+// job: did the kernel stop a process of the job for lack of memory? Only a
+// stored answer counts as looked at. A restart looks again; what
+// killedForMemory stores makes that harmless.
+func (e *Engine) memoryEvidence(r model.Runner, w model.Worker, c Container) error {
+	if e.memoryChecked(r.ID) {
+		return nil
+	}
+	if c.OOMKilled {
+		if err := e.killedForMemory(r, w, c); err != nil {
+			return err
+		}
+	}
 	e.mu.Lock()
-	seen := e.fails["memory:"+r.ID] < 0
 	e.fails["memory:"+r.ID] = -1
 	e.mu.Unlock()
-	if !seen && c.OOMKilled {
-		e.killedForMemory(r, w, c.MemoryFull)
-	}
+	return nil
 }
 
 // killedForMemory notes that the kernel stopped a process of the job of a
-// runner for lack of memory. When all runners of the worker together were
-// at their limit, the job is not to blame and is run again; when the job
-// itself was, it would only fail again.
-func (e *Engine) killedForMemory(r model.Runner, w model.Worker, full bool) {
-	_ = e.st.Tx(func(tx *store.Tx) error {
+// runner for lack of memory. When the runners of the worker together, or
+// the server itself, were out of memory, the job is not to blame and is run
+// again; when it reached a limit inside itself, it would only fail again.
+// Each job says it once.
+func (e *Engine) killedForMemory(r model.Runner, w model.Worker, c Container) error {
+	err := e.st.Tx(func(tx *store.Tx) error {
 		job, err := tx.Job(r.JobID)
 		if err != nil || job.RunnerID != r.ID {
 			return ignoreMissing(err)
 		}
-		if !full {
-			event(tx, model.LevelWarn, "job.memory", fmt.Sprintf("The kernel stopped a process of the job because the job reached the memory one job may use on %s. "+
-				"If the job failed for that, give it more memory: run it on the large size, or raise the memory of its size under Settings", w.Name), job.ID, r.ID, r.WorkerID)
+		evs, err := tx.Events(store.EventFilter{JobID: job.ID})
+		if err != nil {
+			return err
+		}
+		for _, ev := range evs {
+			if ev.Kind == "job.memory" && ev.RunnerID == r.ID {
+				return nil
+			}
+		}
+		say := func(level, msg string) { event(tx, level, "job.memory", msg, job.ID, r.ID, r.WorkerID) }
+		switch {
+		case c.OverLimit:
+			set, err := tx.Settings()
+			if err != nil {
+				return err
+			}
+			_, limit := MemoryLimits(set, w, r.MemMB)
+			say(model.LevelWarn, fmt.Sprintf("The kernel stopped a process of the job because a memory limit inside the job was reached: "+
+				"the %s the job may use on %s, or a limit the job set on a container it started. It would only fail again; "+
+				"if it needs more, run it on a worker with more memory", gbText(limit), w.Name))
+			return nil
+		case !c.MemoryFull:
+			// Without a slice of its own the reason is not known: the
+			// memory of the size is the limit there, but the server may
+			// have run out as well.
+			say(model.LevelWarn, fmt.Sprintf("The kernel stopped a process of the job for lack of memory on %s. "+
+				"If the job reached the %s of its size, give it more: run it on the large size, or raise the memory of its size under Settings", w.Name, gbText(r.MemMB)))
 			return nil
 		}
+		full := "The runners on " + w.Name + ", or the server itself, ran out of memory, and the kernel stopped a process of this job"
 		switch {
 		case job.State == model.JobRunning && job.Rerun == "":
 			// The runner reports the failure itself; it arrives after this.
 			job.Rerun = model.RerunMemory
-			event(tx, model.LevelWarn, "job.memory", "The runners on "+w.Name+" together used all the memory they may, and the kernel stopped a process of this job. If GitHub fails the job for that, it is run again", job.ID, r.ID, r.WorkerID)
+			say(model.LevelWarn, full+". If GitHub fails the job for that, it is run again")
 		case job.State == model.JobCompleted && job.Conclusion == "failure" && job.Rerun == "":
-			event(tx, model.LevelWarn, "job.memory", "The runners on "+w.Name+" together used all the memory they may, and the kernel stopped a process of this job", job.ID, r.ID, r.WorkerID)
+			say(model.LevelWarn, full)
 			e.wantRerun(tx, &job, outOfMemory)
+		case job.State == model.JobCompleted && job.Rerun == "":
+			say(model.LevelInfo, full+"; the job ended with "+job.Conclusion+" all the same")
+			return nil
 		default:
-			msg := "The runners on " + w.Name + " together used all the memory they may, and the kernel stopped a process of this job"
-			if job.State == model.JobCompleted && (job.Rerun == "" || job.Rerun == model.RerunFailed) {
-				msg += "; the job ended with " + job.Conclusion + " all the same and is not run again"
-			}
-			event(tx, model.LevelInfo, "job.memory", msg, job.ID, r.ID, r.WorkerID)
+			say(model.LevelInfo, full)
 			return nil
 		}
 		return tx.SaveJob(job)
 	})
+	if err == nil {
+		e.changed()
+	}
+	return err
+}
+
+// gbText says an amount of memory in MB as people read it.
+func gbText(mb int) string {
+	if mb <= 0 {
+		return "memory"
+	}
+	return fmt.Sprintf("%g GB", float64(mb*10/1024)/10)
 }
 
 func ignoreMissing(err error) error {
@@ -195,10 +238,12 @@ func (e *Engine) verdict(ctx context.Context, j model.Job) time.Duration {
 		for _, c := range list {
 			switch {
 			case c.Runner != r.Name:
-			case c.OOMKilled && c.MemoryFull:
+			case c.MemoryFull:
 				// Running short of memory is what makes a worker stop
 				// answering; the runner then reports the failure itself.
-				why = "the runners on " + w.Name + " together used all the memory they may, and the kernel stopped a process of the job"
+				why = "the runners on " + w.Name + ", or the server itself, ran out of memory, and the kernel stopped a process of the job"
+			case c.OverLimit:
+				lost = false // it would only fail again
 			case !c.Running && c.ExitCode == 0:
 				lost = false // the runner reported the result and left
 			}

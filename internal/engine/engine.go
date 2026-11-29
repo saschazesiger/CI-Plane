@@ -160,10 +160,13 @@ type Container struct {
 	Running  bool
 	ExitCode int
 	// OOMKilled says that the kernel stopped a process of the runner for
-	// lack of memory; MemoryFull that this happened while all runners of
-	// the worker together used what they may, rather than because the job
-	// reached the limit of one job.
+	// lack of memory. Where the job had a slice of its own, its counters
+	// tell why: OverLimit, a limit inside the job was reached (its own, or
+	// one it set on a container it started); MemoryFull, none was, so the
+	// runners of the worker together, or the server itself, were out of
+	// memory. Without the slice neither is known.
 	OOMKilled  bool
+	OverLimit  bool
 	MemoryFull bool
 }
 

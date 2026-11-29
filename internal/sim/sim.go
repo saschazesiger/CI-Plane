@@ -37,6 +37,7 @@ type container struct {
 	exitCode int
 	oom      bool // the kernel stopped a process in it for lack of memory
 	full     bool // ... while all runners of the worker were at their limit
+	known    bool // the counters of the slice of the job tell which
 }
 
 // World is the simulated GitHub and the simulated workers.
@@ -301,7 +302,17 @@ func (w *World) Take(runnerName string, jobID int64) error {
 func (w *World) OutOfMemory(runnerName string, full bool) {
 	w.mu.Lock()
 	if c, _ := w.containerOf(runnerName); c != nil {
-		c.oom, c.full = true, full
+		c.oom, c.full, c.known = true, full, true
+	}
+	w.mu.Unlock()
+}
+
+// OutOfMemoryWithoutSlice is OutOfMemory on a worker without slices: only
+// Docker says that the kernel stopped a process, not why.
+func (w *World) OutOfMemoryWithoutSlice(runnerName string) {
+	w.mu.Lock()
+	if c, _ := w.containerOf(runnerName); c != nil {
+		c.oom, c.known = true, false
 	}
 	w.mu.Unlock()
 }
@@ -583,7 +594,8 @@ func (w *World) List(_ context.Context, wk model.Worker) ([]engine.Container, er
 			continue
 		}
 		for name, c := range list {
-			out = append(out, engine.Container{Runner: name, Running: c.running, ExitCode: c.exitCode, OOMKilled: c.oom, MemoryFull: c.full})
+			out = append(out, engine.Container{Runner: name, Running: c.running, ExitCode: c.exitCode,
+				OOMKilled: c.oom, MemoryFull: c.oom && c.known && c.full, OverLimit: c.oom && c.known && !c.full})
 		}
 	}
 	return out, nil

@@ -144,8 +144,8 @@ set aside  = memory × 90 % − 1 GB − the memory of the sizes of its runners
 available  = memory available right now − 1 GB − memory held for new runners
 ```
 
-Set aside is the promise: every runner can always get the memory of its size. Available is what the server really
-has: runners that use more than their size, and other work on the server, take from it. Like CPUs, a new runner
+Set aside means the memory of all sizes together fits what the worker gives its runners, so every job can have
+the memory of its size at the same time. Available is what the server really has: runners that use more than their size, and other work on the server, take from it. Like CPUs, a new runner
 holds the memory of its size until its use shows in the measurement.
 
 **Eligible** is a worker that is switched on, online (connected, healthy, enough free disk) and not draining, and
@@ -184,20 +184,27 @@ three levels:
 |---|---|---|
 | All runners of the worker together | memory × 90 % − 1 GB: 13.4 GB | `MemoryMax` of `ciplane.slice`. The runners never take more; the server, its other services and Docker keep the rest. |
 | One job | three quarters of that: 10 GB, at least the memory of its size | `MemoryMax` of the job's slice. A job that leaks memory is stopped here, before it can push the others down to their minimum. |
-| The minimum of a job | the memory of its size | `MemoryLow` of the job's slice. When the runners together reach their limit, the kernel takes from jobs above their minimum first. |
+| The minimum of a job | the memory of its size | `MemoryLow` of the job's slice. When the runners together reach their limit, the kernel reclaims cache from jobs above their minimum first. |
 
-Jobs do not swap (`MemorySwapMax=0`): swapping would only make a job slow instead of stopping it. The minimum is
-kept among the jobs; when the whole server runs short, its own work goes first.
+Jobs do not swap (`MemorySwapMax=0`): swapping would only make a job slow instead of stopping it. So the minimum
+protects what can be reclaimed (the files a job has read and written); memory a job holds cannot be taken back, only
+freed by stopping a process.
 
-When all runners together reach their limit, the kernel stops a process in the slice, normally the largest. The
-job fails, but not because of itself. The counters of the job's slice tell CI-Plane that the kernel stopped a
+When all runners together reach their limit, the kernel stops a process in the slice, normally the largest, which
+may belong to a job below its minimum. The job fails, but not because of itself. The counters of the job's slice tell CI-Plane that the kernel stopped a
 process of the job while no limit inside the job was reached, and it asks GitHub to run the job again
 ([Reliability](reliability.md)). The same holds when the whole server ran out of memory. A job that reaches its own
 limit (or a limit it set itself on a container it started) would only fail again; its timeline says so and
 suggests the large size. CI-Plane removes the job's slice with its containers.
 
 On other servers (cgroup v1, the `cgroupfs` driver) there is no slice: the memory of the size is the limit of each
-container, as it was before, and a job never gets more than that.
+container, as it was before, and a job never gets more than that. When the kernel stops a process there, CI-Plane
+does not know why; a runner that crashed with it counts as lost, as any crash does.
+
+`ciplane.slice` belongs to all CI-Plane installations that use a server. Two of them on one server would set its
+limit and priority each to their own values. Lowering the limit of the slice (a larger reserve in the settings, a
+server that reports less memory) under running jobs can stop processes of jobs at once; they are run again. A job
+slice whose removal failed is stopped by the janitor, at the latest after ten minutes.
 
 ## 🧱 On the worker
 

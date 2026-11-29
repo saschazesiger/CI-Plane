@@ -331,7 +331,8 @@ ids=$(docker ps -aq --filter label=` + labelRunner + `)
 [ -z "$ids" ] || docker inspect -f 'o	{{index .Config.Labels "` + labelRunner + `"}}	{{.State.OOMKilled}}' $ids 2>/dev/null || :
 for n in $(docker ps -a --filter label=` + labelRunner + ` --format '{{.Label "` + labelRunner + `"}}' | sort -u); do
   ` + jobSliceVar + `  f=/sys/fs/cgroup/` + cgroupSlice + `/$js/memory.events
-  [ ! -r "$f" ] || awk -v n="$n" '$1 == "oom" {o = $2} $1 == "oom_kill" {k = $2} END {printf "m\t%s\t%d\t%d\n", n, o, k}' "$f"
+  # The slice may be stopped between the test and the read.
+  [ ! -r "$f" ] || awk -v n="$n" '$1 == "oom" {o = $2} $1 == "oom_kill" {k = $2} END {printf "m\t%s\t%d\t%d\n", n, o, k}' "$f" 2>/dev/null || :
 done
 `
 
@@ -369,14 +370,14 @@ func parseList(out string) []engine.Container {
 		case f[0] == "o" && len(f) == 3 && f[2] == "true":
 			c.OOMKilled = true
 		case f[0] == "m" && len(f) == 4:
-			// The kernel stopped a process of the job while no limit inside
-			// the job was reached: all runners together were at theirs, or
-			// the whole server was out of memory.
+			// A limit inside the job was reached, or the kernel stopped a
+			// process of the job while none was: all runners together
+			// were at theirs, or the whole server was out of memory.
 			oom, err1 := strconv.Atoi(f[2])
 			kills, err2 := strconv.Atoi(f[3])
 			if err1 == nil && err2 == nil && kills > 0 {
 				c.OOMKilled = true
-				c.MemoryFull = oom == 0
+				c.OverLimit, c.MemoryFull = oom > 0, oom == 0
 			}
 		}
 	}
