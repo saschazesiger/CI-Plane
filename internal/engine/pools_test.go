@@ -1011,3 +1011,109 @@ func TestOnlyIncludedMinutesStopsAtThePlansMinutes(t *testing.T) {
 		t.Fatalf("plan's minutes used up: %s %q", j.State, j.Reason)
 	}
 }
+
+// countingHosts counts the runners started through it.
+type countingHosts struct {
+	engine.Hosts
+	mu     sync.Mutex
+	starts []engine.RunnerSpec
+}
+
+func (c *countingHosts) Start(ctx context.Context, w model.Worker, spec engine.RunnerSpec) error {
+	c.mu.Lock()
+	c.starts = append(c.starts, spec)
+	c.mu.Unlock()
+	return c.Hosts.Start(ctx, w, spec)
+}
+
+func (c *countingHosts) count() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.starts)
+}
+
+// circlePool adds a pool on CircleCI in the given tier.
+func (r *rig) circlePool(name string, tier int, change ...func(*model.Pool)) model.Pool {
+	return r.pool(name, tier, append([]func(*model.Pool){func(p *model.Pool) {
+		p.Kind, p.AccountID, p.Repo, p.Standard, p.Large, p.RunLimitMin = model.PoolCircleCI, 0, "", "large", "xlarge", 60
+		p.CircleCI = model.CircleCIPool{Project: "gh/acme/relay", OrgID: "o", ProjectID: "p"}
+	}}, change...)...)
+}
+
+// A pool on CircleCI starts its runners through CircleCI, the others
+// through the relay workflow; the job is the same on both.
+func TestPoolOnCircleCIStartsThroughCircleCI(t *testing.T) {
+	r := newPoolRig(t)
+	relay := &countingHosts{Hosts: r.world}
+	circle := &countingHosts{Hosts: r.world}
+	r.eng.Relay, r.eng.CircleCI = relay, circle
+	p := r.circlePool("CircleCI", 1)
+	gh := r.pool("GitHub", 9)
+	id := r.queue("acme/api", 2)
+	r.run(10)
+	j := r.job(id)
+	if j.State != model.JobCompleted || j.Conclusion != "success" {
+		t.Fatalf("job: %s %s\n%s", j.State, j.Conclusion, r.timeline(id))
+	}
+	if circle.count() != 1 || relay.count() != 0 {
+		t.Fatalf("starts: %d through CircleCI, %d through the relay", circle.count(), relay.count())
+	}
+	spec := circle.starts[0]
+	if spec.Pool != p.ID || spec.Machine != "large" || spec.GitHubHosted || spec.Repo != "" || spec.MemMB != 0 {
+		t.Fatalf("spec: %+v", spec)
+	}
+	if tl := r.timeline(id); !strings.Contains(tl, "Pool CircleCI chosen (tier 1") || !strings.Contains(tl, "large machine through the CircleCI project gh/acme/relay") {
+		t.Fatalf("timeline:\n%s", tl)
+	}
+	if x := r.runner(j.RunnerID); x.WorkerID != p.WorkerID() || x.State != model.RunnerRemoved || x.Failed {
+		t.Fatalf("runner: %+v", x)
+	}
+
+	// The next job goes to the relay once the pool on CircleCI is off.
+	off := r.poolRow(p.ID)
+	off.Enabled = false
+	must(t, r.st.Tx(func(tx *store.Tx) error { return tx.SavePool(off) }))
+	id = r.queue("acme/api", 2)
+	r.advance(200)
+	r.run(10)
+	if j := r.job(id); j.State != model.JobCompleted || relay.count() != 1 || r.runner(j.RunnerID).WorkerID != gh.WorkerID() {
+		t.Fatalf("job: %s, %d through the relay\n%s", j.State, relay.count(), r.timeline(id))
+	}
+}
+
+// Without CircleCI here, a pool on CircleCI takes no jobs.
+func TestPoolOnCircleCIWithoutCircleCI(t *testing.T) {
+	r := newPoolRig(t)
+	r.circlePool("CircleCI", 1)
+	id := r.queue("acme/api", 2)
+	r.pass(3)
+	if j := r.job(id); j.State != model.JobQueued {
+		t.Fatalf("job: %s\n%s", j.State, r.timeline(id))
+	}
+}
+
+// CircleCI ends a job after the longest time of the plan: CI-Plane ends
+// the runner a little earlier, as a job that ran too long.
+func TestJobOnCircleCIEndsBeforeThePlanDoes(t *testing.T) {
+	r := newPoolRig(t)
+	r.eng.CircleCI = r.world
+	r.circlePool("CircleCI", 1)
+	r.settings(func(s *model.Settings) { s.JobTimeoutSec = 24 * 3600 })
+	id := r.queue("acme/api", 1_000_000)
+	r.run(3)
+	j := r.job(id)
+	if j.State != model.JobRunning {
+		t.Fatalf("job: %s", j.State)
+	}
+	x := r.runner(j.RunnerID)
+	r.advance(49 * 60)
+	r.pass(2)
+	if x = r.runner(x.ID); x.State != model.RunnerBusy {
+		t.Fatalf("ended too early: %s", x.State)
+	}
+	r.advance(2 * 60)
+	r.pass(2)
+	if x = r.runner(x.ID); x.State == model.RunnerBusy || !strings.Contains(x.Error, "limit of a run on a pool, just under 60 minutes") {
+		t.Fatalf("runner: %s %q", x.State, x.Error)
+	}
+}

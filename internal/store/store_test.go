@@ -335,3 +335,38 @@ func TestRunnerAccountsAreApart(t *testing.T) {
 		return nil
 	})
 }
+
+func TestCircleCIPoolRoundTrip(t *testing.T) {
+	st, err := Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	want := model.Pool{Name: "CircleCI", Kind: model.PoolCircleCI, Tier: 2, Max: 3, Standard: "large", Large: "xlarge", RunLimitMin: 180,
+		CircleCI: model.CircleCIPool{Project: "gh/acme/relay", DefinitionID: "d", Branch: "main", OrgID: "o", ProjectID: "p"}}
+	if err := st.Tx(func(tx *Tx) error {
+		p, err := tx.AddPool(want)
+		want.ID, want.CreatedAt = p.ID, p.CreatedAt
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.View(func(tx *Tx) error {
+		got, err := tx.Pool(want.ID)
+		if err != nil || got.RunLimitMin != 180 || got.CircleCI != want.CircleCI {
+			t.Fatalf("got %+v %v", got, err)
+		}
+		return nil
+	})
+	want.CircleCI.Branch, want.RunLimitMin = "", 60
+	if err := st.Tx(func(tx *Tx) error { return tx.SavePool(want) }); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.View(func(tx *Tx) error {
+		got, _ := tx.Pool(want.ID)
+		if got.RunLimitMin != 60 || got.CircleCI != want.CircleCI {
+			t.Fatalf("saved %+v", got)
+		}
+		return nil
+	})
+}

@@ -435,3 +435,130 @@ func TestPoolFollowsTheBudgetsOfAnEnterprise(t *testing.T) {
 		t.Fatalf("enterprise kept: %s", changed.raw)
 	}
 }
+
+// fakeCircle stands in for CircleCI.
+type fakeCircle struct {
+	lookups int
+	checked string
+}
+
+func (f *fakeCircle) ServeHTTP(w http.ResponseWriter, r *http.Request) {}
+func (f *fakeCircle) Check(_ context.Context, p model.Pool) RelayCheck {
+	f.checked = p.CircleCI.Project
+	return RelayCheck{Problems: []string{}}
+}
+func (f *fakeCircle) Lookup(_ context.Context, c model.CircleCIPool, token string) (model.CircleCIPool, error) {
+	f.lookups++
+	switch {
+	case token != "CCIPAT_good_0123456789abcdef":
+		return c, FieldError{Field: "circleToken", Message: "CircleCI does not accept this token"}
+	case c.Project == "gh/acme/missing":
+		return c, FieldError{Field: "project", Message: "CircleCI does not show the project gh/acme/missing"}
+	}
+	c.OrgID, c.ProjectID = "11111111-2222-3333-4444-555555555555", "66666666-7777-8888-9999-000000000000"
+	return c, nil
+}
+func (f *fakeCircle) Config() string { return "version: 2.1\n" }
+
+func TestCircleCIPools(t *testing.T) {
+	r := newRig(t, false)
+	circle := &fakeCircle{}
+	r.srv.d.Relay, r.srv.d.CircleCI = &fakeRelay{}, circle
+	box, err := secret.New(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.srv.d.Box = box
+	r.signIn()
+	const good = "CCIPAT_good_0123456789abcdef"
+	pool := func(more map[string]any) map[string]any {
+		b := map[string]any{"name": "CircleCI", "kind": "circleci", "project": "gh/acme/relay", "standard": "large", "large": "xlarge", "runLimitMin": 60}
+		for k, v := range more {
+			b[k] = v
+		}
+		return b
+	}
+	field := func(got resp, name string) string {
+		t.Helper()
+		f, _ := got.body["fields"].(map[string]any)
+		s, _ := f[name].(string)
+		return s
+	}
+	list := r.expect(r.local_("GET", "/api/pools", nil), 200)
+	if list.body["circleci"] != true || list.body["circleciConfig"] != "version: 2.1\n" {
+		t.Fatalf("list: %s", list.raw)
+	}
+
+	for _, c := range []struct {
+		body  map[string]any
+		field string
+		want  string
+	}{
+		{pool(nil), "circleToken", "Enter a personal API token"},
+		{pool(map[string]any{"circleToken": "short"}), "circleToken", "does not look like an API token"},
+		{pool(map[string]any{"circleToken": "CCIPAT_bad_0123456789abcdef"}), "circleToken", "does not accept"},
+		{pool(map[string]any{"circleToken": good, "project": "acme/relay"}), "project", "slug"},
+		{pool(map[string]any{"circleToken": good, "project": "gh/acme/missing"}), "project", "does not show the project"},
+		{pool(map[string]any{"circleToken": good, "project": "circleci/x/y"}), "definitionId", "definition"},
+		{pool(map[string]any{"circleToken": good, "definitionId": "nope"}), "definitionId", "id of the pipeline definition"},
+		{pool(map[string]any{"circleToken": good, "runLimitMin": 0}), "runLimitMin", "plan"},
+		{pool(map[string]any{"circleToken": good, "standard": "not a class"}), "standard", "resource class"},
+		{pool(map[string]any{"circleToken": good, "budgetKind": "dollars", "budgetUsd": 5}), "budgetKind", "Only GitHub-hosted runners"},
+	} {
+		bad := r.expect(r.local_("POST", "/api/pools", c.body), 400)
+		if !strings.Contains(field(bad, c.field), c.want) {
+			t.Errorf("%v: %s, want %s: %q", c.body, c.field, c.want, bad.raw)
+		}
+	}
+
+	// A resource class may be called like a size of CI-Plane's runners; a
+	// repository and an account do not belong to a pool on CircleCI.
+	added := r.expect(r.local_("POST", "/api/pools", pool(map[string]any{"circleToken": good, "repo": "acme/relay", "accountId": 1})), 200)
+	if strings.Contains(added.raw, good) {
+		t.Fatal("the token came back")
+	}
+	p := added.body["pool"].(map[string]any)
+	c := p["circleci"].(map[string]any)
+	if p["kind"] != "circleci" || p["repo"] != "" || p["accountId"] != 0.0 || p["standard"] != "large" || p["runLimitMin"] != 60.0 ||
+		c["projectId"] != "66666666-7777-8888-9999-000000000000" || c["orgId"] != "11111111-2222-3333-4444-555555555555" {
+		t.Fatalf("added: %s", added.raw)
+	}
+	id := int64(p["id"].(float64))
+	_ = r.st.View(func(tx *store.Tx) error {
+		b, err := box.Get(tx, CircleCITokenName(id))
+		if err != nil || string(b) != good {
+			t.Errorf("stored token: %q %v", b, err)
+		}
+		return nil
+	})
+	list = r.expect(r.local_("GET", "/api/pools", nil), 200)
+	if v := list.body["pools"].([]any)[0].(map[string]any); v["hasCircleToken"] != true {
+		t.Fatalf("list: %s", list.raw)
+	}
+
+	// A change that CircleCI need not know about asks it nothing; a new
+	// project does, with the stored token.
+	n := circle.lookups
+	path := "/api/pools/" + strconv.FormatInt(id, 10)
+	r.expect(r.local_("PATCH", path, map[string]any{"max": 3}), 200)
+	if circle.lookups != n {
+		t.Fatal("asked CircleCI about an unchanged project")
+	}
+	r.expect(r.local_("PATCH", path, map[string]any{"project": "gh/acme/missing"}), 400)
+	if circle.lookups != n+1 {
+		t.Fatal("did not ask CircleCI about the new project")
+	}
+	r.expect(r.local_("POST", path+"/check", nil), 200)
+	if circle.checked != "gh/acme/relay" {
+		t.Fatalf("checked %q", circle.checked)
+	}
+
+	// Removed with its token.
+	r.expect(r.local_("DELETE", path, nil), 200)
+	_ = r.st.View(func(tx *store.Tx) error {
+		if _, err := box.Get(tx, CircleCITokenName(id)); err == nil {
+			t.Error("the token outlived its pool")
+		}
+		return nil
+	})
+}

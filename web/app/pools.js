@@ -1,7 +1,7 @@
 /*
  * Pools: runners on machines of other providers (GitHub-hosted runners,
- * Blacksmith, others), started through the relay workflow in a private
- * repository. The page lists the pools and the accounts for runners: GitHub
+ * Blacksmith, CircleCI, others), started through the relay workflow in a
+ * private repository, or through a pipeline of a CircleCI project. The page lists the pools and the accounts for runners: GitHub
  * accounts whose app only starts that workflow. They are kept apart from
  * the repository integration: CI-Plane runs no jobs of theirs and registers
  * no runners there. The sheet and the dialog of a pool are shared with the
@@ -23,19 +23,33 @@ export const ps = { poolId: 0, checks: new Map() };
 /** Renders the list of the page that shows the pools again, after a change made here. */
 const relist = () => ctx.view && ctx.view.relist && ctx.view.relist();
 
-/** Who starts the runs of a pool: the app of an account. */
+/** Who starts the runs of a pool: the app of an account, or the token of CircleCI. */
 function appText(p, d) {
+  if (isCircle(p)) return p.hasCircleToken ? 'The personal API token of CircleCI stored for this pool' : 'No API token of CircleCI is stored: edit the pool and enter one';
   const r = (d.repos || []).find((x) => x.accountId === p.accountId && x.fullName.toLowerCase() === p.repo.toLowerCase());
   if (r) return r.runners ? `The app of ${r.owner}, an account for runners` : `The app of ${r.owner}, of the repository integration`;
   return p.accountId ? 'An app CI-Plane does not see any more' : 'The app of the repository integration that sees the repository';
 }
 
 const RELAY_FILE = '.github/workflows/ci-plane-relay.yml';
+const CIRCLE_FILE = '.circleci/config.yml';
+
+/** Whether a pool (or a kind) runs its runners on CircleCI. */
+const isCircle = (p) => (typeof p === 'string' ? p : p.kind) === 'circleci';
+/** Where a pool starts its runners: its relay repository, or its CircleCI project. */
+const through = (p) => (isCircle(p) ? (p.circleci && p.circleci.project) || '' : p.repo);
+
+/* The plans of CircleCI by the longest job they allow, in minutes. */
+const CIRCLE_PLANS = { 60: 'Free', 180: 'Performance', 300: 'Scale' };
+/** The longest job of a plan in words: 1 hour, 5 hours, 90 minutes. */
+const jobLimit = (min) => (min % 60 ? plural(min, 'minute') : plural(min / 60, 'hour'));
+const planName = (min) => CIRCLE_PLANS[min] || 'Another plan';
 
 /* The providers of pools: a short name for the row and a glyph. */
 const KINDS = {
   github: ['GitHub-hosted', 'cloud'],
   blacksmith: ['Blacksmith', 'wrench'],
+  circleci: ['CircleCI', 'circleDot'],
   custom: ['Other provider', 'plug'],
 };
 export const kindName = (kind) => (KINDS[kind] || KINDS.custom)[0];
@@ -74,6 +88,9 @@ function useText(p, short = false) {
   if (!p.afterSec) return short ? 'at once' : 'As soon as no worker or pool of a lower tier has room';
   return short ? `for jobs waiting ${minutes(p.afterSec)}` : `Only for jobs that have waited ${minutes(p.afterSec)}`;
 }
+
+/** Where the runners of a pool start, for its row and the remove dialog. */
+const throughText = (p) => through(p) || (isCircle(p) ? 'no CircleCI project' : 'no repository');
 
 function machinesText(p) {
   return `${p.standard || '–'}${p.large ? ` / large: ${p.large}` : ', no large jobs'}`;
@@ -210,12 +227,38 @@ export function poolRowHtml(p, d, withTier = false) {
   return `<li class="ds-list__item" data-ds-key="p${p.id}" data-pool="${p.id}"${current}>` +
     `<span class="ds-list__media" aria-hidden="true">${icon(kindGlyph(p.kind), 20)}</span>` +
     `<span class="ds-list__text"><span class="ds-list__title"><button class="ds-list__action" type="button" data-open-pool="${p.id}" id="pool-${p.id}">${esc(p.name)}</button> <span class="ds-tag ds-tone-neutral">${kindName(p.kind)}</span></span>` +
-    `<span class="ds-list__meta">${withTier ? `Tier ${p.tier} · ` : ''}${esc(p.repo)} · ${esc(useText(p, true))} · ${esc(machinesText(p))}</span></span>` +
+    `<span class="ds-list__meta">${withTier ? `Tier ${p.tier} · ` : ''}${esc(throughText(p))} · ${esc(useText(p, true))} · ${esc(machinesText(p))}</span></span>` +
     poolMetersHtml(p) + `<span class="cp-col-status">${poolChip(p, d)}</span>` +
     `<span class="ds-list__actions">${switchHtml({ id: `pool-enable-${p.id}`, attrs: `data-pool-enable="${p.id}"`, label: `${p.name} takes jobs`, checked: p.enabled, srLabel: true })}</span></li>`;
 }
 
 /* ── Pools: the sheet ─────────────────────────────────────────────── */
+
+/** The page of a CircleCI project's pipelines: its slug names the VCS by a short name the web app spells out. */
+function circleUrl(project) {
+  const [vcs, ...rest] = project.split('/');
+  const long = { gh: 'github', bb: 'bitbucket', gl: 'gitlab' }[vcs] || vcs;
+  return `https://app.circleci.com/pipelines/${[long, ...rest].map(encodeURIComponent).join('/')}`;
+}
+
+/** The config a CircleCI project needs, with the steps to set it up. */
+function circleConfigHtml(p, d, open) {
+  if (!d.circleciConfig) return '';
+  const branch = p.circleci && p.circleci.branch;
+  return `<details class="ds-collapsible ds-disclosure" id="pool-workflow"${open ? ' open' : ''}><summary>Set up the CircleCI project${icon('chevronDown', 20, 'ds-chevron')}</summary><div class="ds-disclosure__body ds-stack">` +
+    '<div class="ds-prose ds-prose--dense"><ol>' +
+      '<li>Create a private repository for the relay and set it up as a project on CircleCI.</li>' +
+      `<li>Commit this file as <code>${CIRCLE_FILE}</code> on ${branch ? `the branch <code>${esc(branch)}</code>` : 'its default branch'}, unchanged: CI-Plane hands runners only to pipelines that run exactly this file.</li>` +
+      '<li>Create a personal API token on CircleCI (User Settings, Personal API Tokens) and enter it in the pool.</li>' +
+      '<li>Enter the project slug (Project Settings, Overview), and for a project connected through CircleCI\'s GitHub App, the pipeline definition id (Project Settings, Pipelines).</li>' +
+    '</ol></div>' +
+    '<figure class="ds-code"><div class="ds-code__head ds-sm">' +
+      `<span class="ds-code__title">${CIRCLE_FILE}</span><span class="ds-code__actions">` +
+      '<button class="ds-btn ds-btn--quiet ds-btn--icon" type="button" aria-label="Copy the CircleCI config" data-tip="Copy" data-copy="circle-config">' +
+      `<span class="ds-icon-swap" data-swap="a"><span class="ds-icon-swap__a">${icon('copy', 20)}</span><span class="ds-icon-swap__b">${icon('check', 20)}</span></span></button></span></div>` +
+      `<pre class="ds-code-block" id="circle-config" tabindex="0" aria-label="The CircleCI config, ${CIRCLE_FILE}"><code>${esc(d.circleciConfig)}</code></pre></figure>` +
+    '</div></details>';
+}
 
 function workflowHtml(d, open) {
   if (!d.workflow) return '';
@@ -234,7 +277,9 @@ function checkHtml(p) {
   const c = ps.checks.get(p.id);
   if (!c) return '';
   if (!c.problems.length) {
-    return alertHtml('success', 'Ready', `${esc(p.repo)} has the relay workflow, and its runs can reach CI-Plane.`);
+    return alertHtml('success', 'Ready', isCircle(p)
+      ? `CircleCI accepts the token for ${esc(through(p))}, and its pipelines can reach CI-Plane.`
+      : `${esc(p.repo)} has the relay workflow, and its runs can reach CI-Plane.`);
   }
   const add = c.addUrl ? `<a class="ds-btn ds-btn--text ds-sm" href="${esc(c.addUrl)}" target="_blank" rel="noopener">Add the workflow on GitHub${icon('external', 16)}</a>` : '';
   return alertHtml('warning', `${p.name} is not ready`, c.problems.map((x) => esc(sentence(x))).join('</p><p>'),
@@ -262,15 +307,23 @@ function poolSheetHtml(p, d, workflowOpen) {
     notes += alertHtml('warning', 'CI-Plane cannot read GitHub\'s numbers',
       `${esc(sentence(usage(p).error))} It goes on with the last reading, from ${esc(ago(usage(p).at))}, for up to three hours.`);
   }
+  const c = p.circleci || {};
+  const where = isCircle(p)
+    ? [['CircleCI project', c.project ? `<a href="${esc(circleUrl(c.project))}" target="_blank" rel="noopener">${esc(c.project)}${icon('external', 16)}</a>` : '<span class="ds-muted">None</span>'],
+      ...(c.definitionId ? [['Pipeline definition', `<code>${esc(c.definitionId)}</code>`]] : []),
+      ['Branch', c.branch ? `<code>${esc(c.branch)}</code>` : '<span class="ds-muted">The default branch</span>'],
+      ['CircleCI plan', `${esc(planName(p.runLimitMin))} <span class="ds-meta">(jobs up to ${esc(jobLimit(p.runLimitMin || 360))})</span>`]]
+    : [['Repository', `<a href="https://github.com/${esc(p.repo)}" target="_blank" rel="noopener">${esc(p.repo)}${icon('external', 16)}</a>`]];
+  const machine = isCircle(p) ? 'Resource class' : 'Machine';
   const facts = [
     ['Provider', esc(kindName(p.kind))],
-    ['Repository', `<a href="https://github.com/${esc(p.repo)}" target="_blank" rel="noopener">${esc(p.repo)}${icon('external', 16)}</a>`],
+    ...where,
     ['Started by', esc(appText(p, d))],
     ['Tier', `${p.tier} <span class="ds-meta">(after the workers of tier ${p.tier})</span>`],
     ['Use', esc(useText(p))],
     ['Runners at the same time', String(p.max)],
-    ['Machine for standard jobs', `<code>${esc(p.standard)}</code>`],
-    ['Machine for large jobs', p.large ? `<code>${esc(p.large)}</code>` : '<span class="ds-muted">None: large jobs never go here</span>'],
+    [`${machine} for standard jobs`, `<code>${esc(p.standard)}</code>`],
+    [`${machine} for large jobs`, p.large ? `<code>${esc(p.large)}</code>` : '<span class="ds-muted">None: large jobs never go here</span>'],
     ['Monthly budget', esc(budgetText(p))],
     ['Added', day(p.createdAt)],
   ];
@@ -283,7 +336,9 @@ function poolSheetHtml(p, d, workflowOpen) {
       busyButton('ds-btn', 'Check', 'Checking', 'Checked', 'data-act="pool-check"', 'shieldCheck') +
       '<button class="ds-btn ds-btn--text" type="button" data-act="pool-remove">Remove ...</button>' +
     '</div>' +
-    '<p class="ds-meta">Check asks GitHub whether the repository has the relay workflow and whether its runs can reach CI-Plane.</p>' +
+    (isCircle(p)
+      ? '<p class="ds-meta">Check asks CircleCI whether the token opens the project and whether its pipelines can reach CI-Plane.</p>'
+      : '<p class="ds-meta">Check asks GitHub whether the repository has the relay workflow and whether its runs can reach CI-Plane.</p>') +
     '<h3 class="ds-card__subtitle">This month</h3>' +
     '<ul class="ds-kv-list ds-kv-list--bars">' +
       `<li><span>Runners now</span><strong>${p.active} of ${p.max}</strong><span class="ds-meter" aria-hidden="true" style="--ds-share: ${share(p.active, p.max).toFixed(3)}"></span></li>` +
@@ -292,7 +347,7 @@ function poolSheetHtml(p, d, workflowOpen) {
     includedNoteHtml(p) +
     githubCountHtml(p) +
     `<dl class="ds-facts ds-facts--rows">${facts.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>` +
-    workflowHtml(d, workflowOpen) +
+    (isCircle(p) ? circleConfigHtml(p, d, workflowOpen) : workflowHtml(d, workflowOpen)) +
     '</div>';
 }
 
@@ -367,7 +422,9 @@ async function removePool(p, opener) {
   let failed = null;
   const ok = await DS.overlay.confirm({
     title: `Remove ${p.name}?`,
-    text: `CI-Plane stops starting runners on ${p.name} and forgets it. The relay workflow stays in ${p.repo} until you delete it there.`,
+    text: isCircle(p)
+      ? `CI-Plane stops starting runners on ${p.name} and forgets it and its CircleCI token. The config stays in the CircleCI project ${through(p)} until you delete it there.`
+      : `CI-Plane stops starting runners on ${p.name} and forgets it. The relay workflow stays in ${p.repo} until you delete it there.`,
     confirmLabel: `Remove ${p.name}`,
     destructive: true,
     opener,
@@ -402,17 +459,26 @@ const dlg = { pool: null, step: 'kind', kind: '', values: null };
 const preset = (kind) => (ctx.data.presets || []).find((x) => x.kind === kind) || { kind, label: kindName(kind), name: '', standard: '', large: '', hint: '', docs: '' };
 
 function valuesFrom(p) {
+  const c = p.circleci || {};
   return { name: p.name, accountId: p.accountId, repo: p.repo, tier: p.tier, afterSec: p.afterSec, max: p.max, standard: p.standard, large: p.large,
-    budgetKind: budgetKind(p), budgetMin: p.budgetMin, budgetUsd: p.budgetUsd, enterprise: p.enterprise || '' };
+    budgetKind: budgetKind(p), budgetMin: p.budgetMin, budgetUsd: p.budgetUsd, enterprise: p.enterprise || '',
+    project: c.project || '', definitionId: c.definitionId || '', branch: c.branch || '', runLimitMin: p.runLimitMin || 0 };
 }
+
+/** Whether pools of a kind can run here: CircleCI and the relay workflow are available apart. */
+const kindAvailable = (kind) => (isCircle(kind) ? !!ctx.data.circleci : !!ctx.data.available);
 
 function kindStepHtml() {
   const presets = ctx.data.presets || [];
-  return '<p class="ds-dialog__text">A pool starts runners on machines of another provider, through a small workflow in one of your private repositories. ' +
+  return '<p class="ds-dialog__text">A pool starts runners on machines of another provider, through a small workflow in one of your private repositories, or a pipeline of a CircleCI project. ' +
       'It takes jobs in its tier like a worker: give it tier 1 to use it first, a high tier to use it only when your workers are full.</p>' +
     '<div class="ds-radios" role="radiogroup" aria-label="Who runs the machines">' +
-    presets.map((x) => `<label class="ds-radio"><input type="radio" name="pool-kind" value="${esc(x.kind)}"${x.kind === dlg.kind ? ' checked' : ''}>` +
-      `<span><strong>${esc(x.label)}</strong><small>${esc(x.hint)}</small></span></label>`).join('') +
+    presets.map((x) => {
+      const off = !kindAvailable(x.kind);
+      const hint = off ? 'Not available in this mode.' : x.hint;
+      return `<label class="ds-radio"><input type="radio" name="pool-kind" value="${esc(x.kind)}"${x.kind === dlg.kind && !off ? ' checked' : ''}${off ? ' disabled' : ''}>` +
+        `<span><strong>${esc(x.label)}</strong><small>${esc(hint)}</small></span></label>`;
+    }).join('') +
     '</div>';
 }
 
@@ -530,11 +596,14 @@ function formStepHtml() {
     ? 'A private repository of an account for runners; its owner pays the minutes. Its runs show the names of your runners, so never a public one.'
     : 'Connect the GitHub account whose minutes the pool should use under Pools, Accounts for runners, and choose a private repository for its app, for example ci-plane-relay.') +
     (dlg.kind === 'blacksmith' ? ' Blacksmith needs a repository of an organisation.' : '');
-  const docs = x.docs ? ` <a href="${esc(x.docs)}" target="_blank" rel="noopener">Machines of ${esc(x.label)}${icon('external', 16)}</a>` : '';
+  const circle = isCircle(dlg.kind);
+  const docs = x.docs ? ` <a href="${esc(x.docs)}" target="_blank" rel="noopener">${circle ? 'Resource classes' : 'Machines'} of ${esc(x.label)}${icon('external', 16)}</a>` : '';
+  const machine = circle ? 'Resource class' : 'Machine';
   return (x.hint ? alertHtml('', x.label, esc(x.hint) + docs) : '') +
     field('pool-name', 'name', 'Name', `<input class="ds-input" id="pool-name" data-field="name" autocomplete="off" maxlength="40" value="${esc(v.name)}" aria-describedby="pool-name-hint">`,
       'Shown in CI-Plane, on jobs that ran here.') +
-    field('pool-repo', 'repo', 'Repository', `<select class="ds-input" id="pool-repo" data-field="repo" aria-describedby="pool-repo-hint">${repoOptions}</select>`, esc(repoHint)) +
+    (circle ? circleFieldsHtml(v)
+      : field('pool-repo', 'repo', 'Repository', `<select class="ds-input" id="pool-repo" data-field="repo" aria-describedby="pool-repo-hint">${repoOptions}</select>`, esc(repoHint))) +
     field('pool-tier', 'tier', 'Tier', `<select class="ds-input" id="pool-tier" data-field="tier" aria-describedby="pool-tier-hint">${tiers}</select>`,
       '1 is used first; workers of the same tier go first.') +
     '<fieldset class="ds-fieldset"><legend class="ds-fieldset__legend">Use</legend>' +
@@ -552,12 +621,34 @@ function formStepHtml() {
       field('pool-max', 'max', 'Runners at the same time', `<input class="ds-input" id="pool-max" data-field="max" type="number" min="1" max="100" step="1" inputmode="numeric" value="${esc(v.max)}" aria-describedby="pool-max-hint">`,
         'Your plan with the provider may have a lower limit.') +
       (dlg.kind === 'github' ? '' : budgetFieldsHtml(v)) +
-      field('pool-standard', 'standard', 'Machine for standard jobs', `<input class="ds-input" id="pool-standard" data-field="standard" autocomplete="off" spellcheck="false" value="${esc(v.standard)}" aria-describedby="pool-standard-hint">`,
-        'The runs-on label of the machine, like ubuntu-latest.') +
-      field('pool-large', 'large', 'Machine for large jobs (optional)', `<input class="ds-input" id="pool-large" data-field="large" autocomplete="off" spellcheck="false" value="${esc(v.large)}" aria-describedby="pool-large-hint">`,
-        'Leave it empty, and jobs with the label large never go to this pool.') +
+      field('pool-standard', 'standard', `${machine} for standard jobs`, `<input class="ds-input" id="pool-standard" data-field="standard" autocomplete="off" spellcheck="false" value="${esc(v.standard)}" aria-describedby="pool-standard-hint">`,
+        circle ? 'A resource class of CircleCI\'s machine executor, like large (4 vCPU, 15 GB).' : 'The runs-on label of the machine, like ubuntu-latest.') +
+      field('pool-large', 'large', `${machine} for large jobs (optional)`, `<input class="ds-input" id="pool-large" data-field="large" autocomplete="off" spellcheck="false" value="${esc(v.large)}" aria-describedby="pool-large-hint">`,
+        circle ? 'Like xlarge (8 vCPU, 32 GB). Leave it empty, and jobs with the label large never go to this pool.' : 'Leave it empty, and jobs with the label large never go to this pool.') +
     '</div>' +
     (dlg.kind === 'github' ? budgetFieldsHtml(v) : '');
+}
+
+/** The fields of a pool on CircleCI: its project, its pipeline, the plan and the API token. */
+function circleFieldsHtml(v) {
+  const stored = !!(dlg.pool && dlg.pool.hasCircleToken);
+  const limits = ctx.data.circleciRunLimits || [60, 180, 300];
+  const current = Number(v.runLimitMin) || limits[0];
+  // A limit no plan has any more stays selectable, so saving does not change it unseen.
+  const options = (limits.includes(current) ? limits : [...limits, current])
+    .map((m) => `<option value="${m}"${m === current ? ' selected' : ''}>${esc(planName(m))}: jobs up to ${esc(jobLimit(m))}</option>`).join('');
+  return field('pool-project', 'project', 'CircleCI project', `<input class="ds-input" id="pool-project" data-field="project" autocomplete="off" spellcheck="false" maxlength="250" value="${esc(v.project || '')}" placeholder="gh/acme/ci-plane-relay" aria-describedby="pool-project-hint">`,
+      'The project\'s slug from Project Settings, Overview on CircleCI, like gh/acme/ci-plane-relay or circleci/… for a project connected through CircleCI\'s GitHub App. Use a private repository: its pipelines show the names of your runners.') +
+    '<div class="ds-form-grid ds-form-grid--2">' +
+      field('pool-definition', 'definitionId', 'Pipeline definition id (optional)', `<input class="ds-input" id="pool-definition" data-field="definitionId" autocomplete="off" spellcheck="false" maxlength="36" value="${esc(v.definitionId || '')}" aria-describedby="pool-definition-hint">`,
+        'From Project Settings, Pipelines. Needed for a project whose slug starts with circleci/.') +
+      field('pool-branch', 'branch', 'Branch (optional)', `<input class="ds-input" id="pool-branch" data-field="branch" autocomplete="off" spellcheck="false" maxlength="200" value="${esc(v.branch || '')}" placeholder="Default branch" aria-describedby="pool-branch-hint">`,
+        `The branch with ${CIRCLE_FILE}. Empty: the default branch.`) +
+      field('pool-plan', 'runLimitMin', 'CircleCI plan', `<select class="ds-input" id="pool-plan" data-field="runLimitMin" aria-describedby="pool-plan-hint">${options}</select>`,
+        'The plan of the project\'s organisation decides how long a job may run there: CI-Plane sends longer jobs elsewhere.') +
+      field('pool-circle-token', 'circleToken', 'API token of CircleCI', `<input class="ds-input" id="pool-circle-token" data-field="circleToken" type="password" autocomplete="off" spellcheck="false" placeholder="${stored ? 'Stored; enter a new one to replace it' : 'CCIPAT_...'}" aria-describedby="pool-circle-token-hint">`,
+        `A personal API token from User Settings, Personal API Tokens: <a href="https://app.circleci.com/settings/user/tokens" target="_blank" rel="noopener">new token on CircleCI${icon('external', 16)}</a>. CI-Plane keeps it encrypted and starts the pipelines with it.`) +
+    '</div>';
 }
 
 function dialogActionsHtml() {
@@ -580,11 +671,22 @@ function renderDialog() {
 function readPoolForm() {
   const num = (id) => Number($(id).value || 0);
   const wait = $('input[name="pool-use"]:checked')?.value === 'wait';
+  const repo = $('#pool-repo');
+  const circle = isCircle(dlg.kind);
+  // Pools on CircleCI have no relay repository; what was chosen before stays for the way back.
+  const extra = circle ? {
+    project: $('#pool-project').value.trim(),
+    definitionId: $('#pool-definition').value.trim(),
+    branch: $('#pool-branch').value.trim(),
+    runLimitMin: num('#pool-plan'),
+    circleToken: $('#pool-circle-token').value.trim(),
+  } : {};
   return {
     name: $('#pool-name').value.trim(),
     kind: dlg.kind,
-    accountId: Number($('#pool-repo').value.split('|')[0]) || 0,
-    repo: $('#pool-repo').value.split('|').slice(1).join('|'),
+    accountId: repo ? Number(repo.value.split('|')[0]) || 0 : dlg.values?.accountId || 0,
+    repo: repo ? repo.value.split('|').slice(1).join('|') : dlg.values?.repo || '',
+    ...extra,
     tier: num('#pool-tier'),
     afterSec: wait ? Math.round(num('#pool-after') * 60) : 0,
     max: num('#pool-max'),
@@ -599,11 +701,14 @@ function readPoolForm() {
 }
 
 export function openPoolDialog(pool, opener) {
-  const first = (ctx.data.presets || [])[0];
+  const presets = ctx.data.presets || [];
+  const first = presets.find((x) => kindAvailable(x.kind)) || presets[0];
   Object.assign(dlg, pool
     ? { pool, step: 'form', kind: pool.kind, values: valuesFrom(pool) }
     : { pool: null, step: 'kind', kind: first ? first.kind : 'github', values: null });
   renderDialog();
+  // The morph keeps what was typed into an input of the same id: a token entered before must not linger.
+  for (const input of $$('#pool-token, #pool-circle-token', $('#pool-dialog'))) input.value = '';
   DS.overlay.open($('#pool-dialog'), { opener });
 }
 
@@ -615,7 +720,9 @@ async function submitPool(event) {
     if (!dlg.values || kind !== dlg.kind) {
       const x = preset(kind);
       dlg.values = { name: x.name, accountId: dlg.values?.accountId || 0, repo: dlg.values?.repo || '', tier: MAX_TIER, afterSec: 180, max: 5, standard: x.standard, large: x.large,
-        budgetKind: 'minutes', budgetMin: 0, budgetUsd: 0, enterprise: '' };
+        budgetKind: 'minutes', budgetMin: 0, budgetUsd: 0, enterprise: '',
+        project: dlg.values?.project || '', definitionId: dlg.values?.definitionId || '', branch: dlg.values?.branch || '',
+        runLimitMin: dlg.values?.runLimitMin || (ctx.data.circleciRunLimits || [60])[0] };
     }
     dlg.kind = kind;
     dlg.step = 'form';
@@ -640,6 +747,7 @@ async function submitPool(event) {
   const d = ctx.data;
   const i = d.pools.findIndex((p) => p.id === saved.id);
   const shown = { active: 0, usedMin: 0, ownMin: 0, spentUsd: 0, limitMin: 0, includedUsedMin: 0, budgetStop: '', budgetWaits: false, nextPauseSec: 60, ...(i >= 0 ? d.pools[i] : {}), ...saved, paused: false };
+  if (isCircle(saved) && body.circleToken) shown.hasCircleToken = true;
   if (i >= 0) d.pools[i] = shown;
   else d.pools.push(shown);
   ps.checks.delete(saved.id);
@@ -662,8 +770,11 @@ poolForm.addEventListener('click', (event) => {
   if (!event.target.closest('[data-pool-back]')) return;
   dlg.values = { ...readPoolForm() };
   dlg.step = 'kind';
-  renderDialog();
-  $('input[name="pool-kind"]:checked', poolForm)?.focus();
+  // After the click is handled: the dialog takes a click whose target left the page for one outside, and closes.
+  setTimeout(() => {
+    renderDialog();
+    $('input[name="pool-kind"]:checked', poolForm)?.focus();
+  });
 });
 
 export function poolSheetAction(t) {
@@ -851,9 +962,9 @@ function poolsListHtml(d) {
 function poolsCardHtml(d) {
   if (!d.pools.length) {
     return empty({ glyph: 'cloud', title: 'No pool yet',
-      text: 'A pool runs jobs on machines of another provider, like GitHub-hosted runners: to take the overflow when your workers are full, or to use up free minutes first.' +
-        ((d.runnerAccounts || []).length ? '' : ' Connect the GitHub account whose minutes it should use first, below.'),
-      action: d.available ? '<button class="ds-btn ds-btn--tonal" type="button" data-act="add-pool" aria-haspopup="dialog">Add the first pool</button>' : '' });
+      text: 'A pool runs jobs on machines of another provider, like GitHub-hosted runners or CircleCI: to take the overflow when your workers are full, or to use up free minutes first.' +
+        ((d.runnerAccounts || []).length || !d.available ? '' : ' For a pool on GitHub, connect the GitHub account whose minutes it should use first, below.'),
+      action: d.available || d.circleci ? '<button class="ds-btn ds-btn--tonal" type="button" data-act="add-pool" aria-haspopup="dialog">Add the first pool</button>' : '' });
   }
   return '<div class="ds-card__row"><h2 class="ds-card__title" id="pools-title">Pools</h2></div>' +
     '<p class="ds-muted">Each pool is used in its tier, after the workers of that tier; the Workers page shows the whole order.</p>' +
@@ -879,8 +990,8 @@ const view = {
   },
 
   html(d) {
-    const action = d.available ? `<button class="ds-btn ds-btn--filled" type="button" data-act="add-pool" aria-haspopup="dialog">${icon('plus', 16)}Add pool</button>` : '';
-    const lead = 'Runners on machines of other providers: GitHub-hosted runners, Blacksmith or others. CI-Plane starts each one through a small workflow in a private repository of an account for runners.';
+    const action = d.available || d.circleci ? `<button class="ds-btn ds-btn--filled" type="button" data-act="add-pool" aria-haspopup="dialog">${icon('plus', 16)}Add pool</button>` : '';
+    const lead = 'Runners on machines of other providers: GitHub-hosted runners, Blacksmith, CircleCI or others. CI-Plane starts each one through a small workflow in a private repository of an account for runners, or a pipeline of a CircleCI project.';
     return head('Pools', lead, action) +
       `<section class="ds-card" id="pools-card" aria-label="Pools">${poolsCardHtml(d)}</section>` +
       `<section class="ds-card" id="ra-card" aria-labelledby="ra-title">${accountsHtml(d)}</section>`;
