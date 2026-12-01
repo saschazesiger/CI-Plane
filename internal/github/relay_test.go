@@ -41,7 +41,8 @@ type relayFake struct {
 	cancels      int
 	machines     map[int64]string // what a run really runs on, if not what was asked for
 	noWorkflow   bool
-	canWrite     bool // the app may write contents and workflows
+	canWrite     bool   // the app may write contents and workflows
+	circleConfig string // .circleci/config.yml in the repository
 	written      []map[string]any
 	readOnly     bool
 	disabled     bool
@@ -103,6 +104,18 @@ func newRelayFake(t *testing.T, e *env) *relayFake {
 			json.NewEncoder(w).Encode(map[string]any{"id": 77, "permissions": perms})
 		case p == repo+"/contents/.github/workflows/ci-plane-relay.yml" && r.Method == "GET":
 			apiErr(w, 404, "Not Found")
+		case p == repo+"/contents/.circleci/config.yml" && r.Method == "GET":
+			if f.circleConfig == "" {
+				apiErr(w, 404, "Not Found")
+				return
+			}
+			json.NewEncoder(w).Encode(map[string]any{"sha": "old", "content": base64.StdEncoding.EncodeToString([]byte(f.circleConfig))})
+		case p == repo+"/contents/.circleci/config.yml" && r.Method == "PUT":
+			var body map[string]any
+			json.NewDecoder(r.Body).Decode(&body)
+			f.written = append(f.written, body)
+			w.WriteHeader(201)
+			json.NewEncoder(w).Encode(map[string]any{"content": map[string]any{"sha": "new"}})
 		case p == repo+"/contents/.github/workflows/ci-plane-relay.yml" && r.Method == "PUT":
 			if !f.canWrite {
 				apiErr(w, 403, "Resource not accessible by integration")
@@ -278,6 +291,33 @@ func (re *relayEnv) collect(token string) (int, map[string]string) {
 	body, _ := io.ReadAll(rec.Body)
 	_ = json.Unmarshal(body, &out)
 	return rec.Code, out
+}
+
+func TestRelayWriteFile(t *testing.T) {
+	re := newRelayEnv(t, true)
+	ours := func(old string) bool { return strings.HasPrefix(old, "# CI-Plane") }
+	err := re.relay.WriteFile(ctx, 1, "acme/relay", ".circleci/config.yml", "# CI-Plane config\n", "CI-Plane's config", ours)
+	if !errors.Is(err, errMayNotWrite) || !strings.Contains(err.Error(), "github.com/organizations/acme/settings/apps/ci-plane-acme/permissions") {
+		t.Fatalf("may not write: %v", err)
+	}
+	re.fake.canWrite = true
+	if err := re.relay.WriteFile(ctx, 1, "acme/relay", ".circleci/config.yml", "# CI-Plane config\n", "CI-Plane's config", ours); err != nil || len(re.fake.written) != 1 {
+		t.Fatalf("write: %v %v", err, re.fake.written)
+	}
+	// A config of the repository's own stays.
+	re.fake.circleConfig = "version: 2.1\njobs: {}\n"
+	if err := re.relay.WriteFile(ctx, 1, "acme/relay", ".circleci/config.yml", "# CI-Plane config\n", "CI-Plane's config", ours); err == nil || !strings.Contains(err.Error(), "of its own") {
+		t.Fatalf("foreign config: %v", err)
+	}
+	// An earlier one of CI-Plane is replaced; the same one is left.
+	re.fake.circleConfig = "# CI-Plane config, older\n"
+	if err := re.relay.WriteFile(ctx, 1, "acme/relay", ".circleci/config.yml", "# CI-Plane config\n", "CI-Plane's config", ours); err != nil || len(re.fake.written) != 2 || re.fake.written[1]["sha"] != "old" {
+		t.Fatalf("replace: %v %v", err, re.fake.written)
+	}
+	re.fake.circleConfig = "# CI-Plane config\n"
+	if err := re.relay.WriteFile(ctx, 1, "acme/relay", ".circleci/config.yml", "# CI-Plane config\n", "CI-Plane's config", ours); err != nil || len(re.fake.written) != 2 {
+		t.Fatalf("unchanged: %v %v", err, re.fake.written)
+	}
 }
 
 func TestRelayStartCollectAndEnd(t *testing.T) {

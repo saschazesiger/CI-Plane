@@ -685,7 +685,7 @@ func TestPoolByRepositoryOnly(t *testing.T) {
 	cc := r.expect(r.local_("POST", "/api/pools", map[string]any{"kind": "circleci", "accountId": 2, "repo": "acme/circle", "circleToken": good}), 200).body["pool"].(map[string]any)
 	c := cc["circleci"].(map[string]any)
 	if cc["name"] != "CircleCI (acme)" || cc["repo"] != "acme/circle" || cc["accountId"] != 2.0 || c["project"] != "gh/acme/circle" || c["projectId"] == "" ||
-		cc["budgetKind"] != "credits" || cc["budgetCredits"] != 30000.0 || cc["runLimitMin"] != 60.0 || cc["standard"] != "large" {
+		cc["budgetKind"] != "credits" || cc["budgetCredits"] != 30000.0 || cc["runLimitMin"] != 60.0 || cc["standard"] != "medium" || cc["large"] != "large" {
 		t.Fatalf("CircleCI pool: %v", cc)
 	}
 	if fmt.Sprint(relay.written) != "[2 acme/circle .circleci/config.yml]" || fmt.Sprint(circle.setups) != "[acme/circle]" {

@@ -50,6 +50,7 @@ type fake struct {
 	envVars   []string
 	failWith  int  // status the next trigger answers with
 	unknown   bool // CircleCI does not know the pipelines yet
+	followed  int
 	n         int
 }
 
@@ -92,6 +93,11 @@ func (f *fake) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	p = strings.TrimPrefix(p, "/api/v2")
 	switch {
+	case r.Method == "POST" && p == "/api/v1.1/project/github/acme/relay/follow":
+		f.followed++
+		reply(200, map[string]any{"following": true, "workflow": true})
+	case r.Method == "POST" && strings.HasPrefix(p, "/api/v1.1/project/github/"):
+		reply(404, map[string]string{"message": "Project not found"})
 	case r.Method == "GET" && p == "/me":
 		reply(200, map[string]string{"id": "u1", "login": "mia"})
 	case r.Method == "GET" && p == "/insights/gh/acme/relay/workflows/ci-plane-relay":
@@ -517,6 +523,36 @@ func TestLookup(t *testing.T) {
 	e.url = ""
 	if got := e.s.Check(ctx, e.pool); len(got.Problems) != 1 || !strings.Contains(got.Problems[0], "tunnel") {
 		t.Fatalf("check without tunnel: %v", got.Problems)
+	}
+}
+
+func TestSetup(t *testing.T) {
+	e := newEnv(t)
+	c, err := e.s.Setup(ctx, "acme/relay", apiToken)
+	if err != nil || c.Project != "gh/acme/relay" || c.ProjectID != projectID || c.OrgID != orgID || e.fake.followed != 1 {
+		t.Fatalf("setup: %+v %v (%d follows)", c, err, e.fake.followed)
+	}
+	var fe api.FieldError
+	if _, err := e.s.Setup(ctx, "acme/other", apiToken); !errors.As(err, &fe) || fe.Field != "repo" || !strings.Contains(fe.Message, "Set Up Project") {
+		t.Fatalf("not set up: %v", err)
+	}
+	if _, err := e.s.Setup(ctx, "acme/relay", "wrong-token-0123456789"); !errors.As(err, &fe) || fe.Field != "circleToken" {
+		t.Fatalf("bad token: %v", err)
+	}
+	if login, err := e.s.Me(ctx, apiToken); err != nil || login != "mia" {
+		t.Fatalf("me: %q %v", login, err)
+	}
+	// The pools use the token of the account when they have none.
+	if err := e.st.Tx(func(tx *store.Tx) error {
+		if err := e.box.Drop(tx, api.CircleCITokenName(e.pool.ID)); err != nil {
+			return err
+		}
+		return e.box.Put(tx, api.CircleCIAccountName, []byte(apiToken))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if tok, err := e.s.token(e.pool.ID); err != nil || tok != apiToken {
+		t.Fatalf("token of the account: %q %v", tok, err)
 	}
 }
 

@@ -39,7 +39,7 @@ var poolPresets = []poolPreset{
 		Docs: "https://docs.blacksmith.sh/blacksmith-runners/overview"},
 	{Kind: model.PoolCustom, Label: "Another provider", Name: "",
 		Hint: "Any provider whose machines run GitHub Actions jobs by a runs-on label, set up for the repository."},
-	{Kind: model.PoolCircleCI, Label: "CircleCI", Name: "CircleCI", Standard: "large", Large: "xlarge",
+	{Kind: model.PoolCircleCI, Label: "CircleCI", Name: "CircleCI", Standard: "medium", Large: "large",
 		Hint: "Runs the runners on machines of CircleCI's machine executor, by resource class, through a pipeline of a CircleCI project. Uses the credits of the project's organisation.",
 		Docs: "https://circleci.com/docs/reference/configuration-reference/#machine-executor-linux"},
 }

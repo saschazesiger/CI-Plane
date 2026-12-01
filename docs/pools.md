@@ -25,7 +25,7 @@ to:
 | **GitHub-hosted runners** | `ubuntu-latest` | none by default: enter the label of a [larger runner](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) of your plan, if you have one | Uses the Actions minutes of the relay repository's owner. |
 | **Blacksmith** | `blacksmith-4vcpu-ubuntu-2404` | `blacksmith-8vcpu-ubuntu-2404` | Organisations only: [Blacksmith's GitHub App](https://docs.blacksmith.sh/blacksmith-runners/overview) must be installed on the organisation of the relay repository. Blacksmith bills its own minutes. |
 | **Another provider** | the label the provider gives you | the label the provider gives you, or none | Any provider whose machines run GitHub Actions jobs by a `runs-on` label, set up for the relay repository. See [Future work](future.md#-other-providers-of-github-actions-runners) for providers that should work but are untested. |
-| **CircleCI** | resource class `large` (4 vCPUs, 15 GB) | resource class `xlarge` (8 vCPUs, 32 GB) | Not a provider of GitHub Actions runners: CI-Plane starts the runner through a pipeline of a CircleCI project instead of the relay workflow ([below](#-circleci)). Uses the credits of the project's organisation. |
+| **CircleCI** | resource class `medium` (2 vCPUs, 7.5 GB) | resource class `large` (4 vCPUs, 15 GB) | Not a provider of GitHub Actions runners: CI-Plane starts the runner through a pipeline of a CircleCI project instead of the relay workflow ([below](#-circleci)). Uses the credits of the project's organisation. |
 
 The provider is only the preset a pool starts from: all pools but those on CircleCI work the same way, and differ
 only in the labels of their machines. The machine must have Docker, `curl` and `jq`, as GitHub-hosted Ubuntu machines and Blacksmith's do.
@@ -70,20 +70,33 @@ In the interface, such jobs run on the pool as their worker.
 
 ## 🧰 Set up a pool
 
+**Add pool** asks two things: where the runners run, **GitHub-hosted runners** or **CircleCI**, and the repository
+they start from. Everything else happens by itself.
+
 1. **Create a private repository** for the relay, for example `acme/ci-plane-relay`, in the account whose minutes
-   the pool should use. Its owner pays the minutes. It must be private: its runs show the names of your runners. For
-   Blacksmith it must belong to an organisation.
+   the pool should use. Its owner pays the minutes. It must be private: its runs show the names of your runners. It
+   may be empty.
 2. **Connect the account** under **Pools → Accounts for runners → Connect a GitHub account**
    ([below](#-accounts-for-runners)): GitHub shows the app CI-Plane prepared, you create it and install it on the
-   relay repository only.
-3. **Add a pool** on the **Pools** page: choose the provider, the relay repository and the [fields](#-fields).
-4. **The workflow**: the app of an [account for runners](#-accounts-for-runners) adds
-   `.github/workflows/ci-plane-relay.yml` to the default branch itself, at the first **Check** or start, also in an
-   empty repository. Otherwise, or with the app of the repository integration, **Add the workflow on GitHub** opens
-   GitHub's editor with the file filled in; commit it to the default branch. The file is
-   [`internal/github/relay-workflow.yml`](../internal/github/relay-workflow.yml).
-5. **Check** says *Ready*, or what is still missing: the tunnel, the app's permission, the workflow, or a disabled
-   workflow.
+   relay repository only. The dialog offers this too when it has no repository to show.
+3. **Add a pool** on the **Pools** page: choose GitHub-hosted runners and the repository. CI-Plane names the pool
+   after the repository's owner and commits `.github/workflows/ci-plane-relay.yml` to its default branch
+   ([`internal/github/relay-workflow.yml`](../internal/github/relay-workflow.yml)). **More settings** holds the
+   [fields](#-fields), already filled in:
+
+   | Setting | Default |
+   |---|---|
+   | Machines | `ubuntu-latest`; none for large jobs |
+   | Tier, use | 9, for jobs that have waited 3 minutes |
+   | Runners at the same time | 5 |
+   | Budget | an organisation: only the included minutes; a personal account: runner minutes, no limit (GitHub lets no app read its billing) |
+
+4. **Check** says *Ready*, or what is still missing: the tunnel, the app's permission, or a disabled workflow.
+
+An app of an account for runners created before CI-Plane added the workflow itself, or a pool through the app of
+the repository integration, cannot commit the file: **Add the workflow on GitHub** opens GitHub's editor with it
+filled in. Pools of Blacksmith and other providers of GitHub Actions runners, which earlier versions offered, keep
+working and can still be changed.
 
 The workflow needs CI-Plane's public address, which the [Cloudflare tunnel](cloudflare.md) provides; while the tunnel
 is down, no pool takes jobs. Requests to `/webhook` and below pass Cloudflare Access without a login, so nothing has
@@ -145,34 +158,34 @@ sequenceDiagram
 
 **Set it up**
 
-1. **Create a private repository** for it, for example `acme/ci-plane-circleci`, and set it up as a project on
-   CircleCI.
-2. **Add the config**: the pool on the **Pools** page shows it; commit it as `.circleci/config.yml` on the default
-   branch, unchanged. The file is
-   [`internal/circleci/config.yml`](../internal/circleci/config.yml). A push starts nothing: its only workflow runs
-   when CI-Plane names a runner. Give the project **no environment variables** and leave *dynamic config* off: a
-   project with either gets no runners ([Security](#-security)).
-3. **Create a personal API token** on CircleCI (*User Settings → Personal API Tokens*). CI-Plane starts and cancels
-   the pipelines with it; it keeps it encrypted and never shows it again.
-4. **Add a pool** on the **Pools** page with the provider *CircleCI*: the project's slug as *Project Settings →
-   Overview* shows it, like `gh/acme/ci-plane-circleci`, the token, and the plan of the organisation. A project
-   connected through CircleCI's GitHub App has a slug like `circleci/<organization id>/<project id>`; enter its
-   pipeline definition too (*Project Settings → Pipelines*). CI-Plane asks CircleCI about the project when the pool
-   is saved, and says what is wrong.
-5. **Check** says *Ready*, or what is still missing. Whether the config is right shows with the first runner: a
-   pipeline that runs another config gets nothing, and the pool [pauses](#-when-a-pool-fails).
+1. **Create a private repository** for it, for example `acme/ci-plane-circleci`, in an account for runners
+   ([above](#-set-up-a-pool)); it may be empty. Its organisation on CircleCI must be connected to GitHub through
+   GitHub OAuth (slugs like `gh/acme/...`), as a CircleCI organisation of a GitHub account is by default.
+2. **Add a pool** on the **Pools** page: choose CircleCI and the repository. The first time, enter a personal API
+   token of CircleCI (*User Settings → Personal API Tokens*): it is kept, encrypted, for every pool on CircleCI, and
+   shown as *CircleCI: connected as …* on the Pools page.
+3. CI-Plane commits its config as `.circleci/config.yml` to the repository
+   ([`internal/circleci/config.yml`](../internal/circleci/config.yml)), sets the repository up as a project on
+   CircleCI, and reads the project's ids. A repository with a CircleCI config of its own is left as it is: use one of
+   its own for CI-Plane. A push to it starts nothing: the config's only workflow runs when CI-Plane names a runner.
+4. **Check** says *Ready*, or what is still missing.
 
-**Fields of a pool on CircleCI** (the others are those of every pool, [below](#-fields); there is no repository,
-and the budget is in runner minutes or in credits of CircleCI, [below](#-budget))
+Give the project **no environment variables** and leave *dynamic config* off: a project with either gets no runners
+([Security](#-security)).
+
+**Defaults**, under **More settings**: resource classes `medium` (2 CPUs, 7.5 GB) and `large` (4 CPUs, 15 GB), tier 9
+for jobs that have waited 3 minutes, 5 runners, a budget of 30,000 credits a month and the Free plan, as CircleCI's
+Free plan has.
+
+**Fields of a pool on CircleCI** (the others are those of every pool, [below](#-fields); the budget is in runner
+minutes or in credits of CircleCI, [below](#-budget))
 
 | Field | Default | Meaning |
 |---|---|---|
-| Project | | The slug of the CircleCI project with CI-Plane's config. |
-| Pipeline definition | empty | The id of the pipeline definition, for projects connected through CircleCI's GitHub App. Empty: the project's pipeline. |
-| Branch | empty | The branch with the config. Empty: the default branch. |
+| Repository | | The private repository with CI-Plane's config, set up as a project on CircleCI. |
+| Project, pipeline definition, branch | | Only for pools of earlier versions, which named the CircleCI project instead of the repository. |
 | CircleCI plan | Free | Free, Performance or Scale: how long a job may run there, 1, 3 or 5 hours. CI-Plane ends the runner 10 minutes earlier, as a job that ran too long. |
-| API token | | A personal API token of CircleCI that sees the project. |
-| Machine for standard and large jobs | `large`, `xlarge` | Resource classes of CircleCI's [machine executor](https://circleci.com/docs/reference/configuration-reference/#machine-executor-linux), like `medium`, `large`, `xlarge`, `2xlarge`, or `arm.large` for an image of ARM. |
+| Machine for standard and large jobs | `medium`, `large` | Resource classes of CircleCI's [machine executor](https://circleci.com/docs/reference/configuration-reference/#machine-executor-linux), like `medium`, `large`, `xlarge`, `2xlarge`, or `arm.large` for an image of ARM. |
 
 **What to know**
 
@@ -228,7 +241,7 @@ A job whose last start failed on a pool tries anything else first, as on a worke
 | Field | Default | Range | Meaning |
 |---|---|---|---|
 | Name | the provider's | up to 40 characters | Unique among pools and workers. |
-| Provider | GitHub-hosted runners | GitHub-hosted runners, Blacksmith, another provider, CircleCI | Fills in the machines. CircleCI has fields of its own ([above](#-circleci)). |
+| Provider | GitHub-hosted runners | GitHub-hosted runners, CircleCI; Blacksmith and another provider for pools of earlier versions | Fills in the machines. CircleCI has fields of its own ([above](#-circleci)). |
 | Repository | | a private repository CI-Plane sees | The relay repository with `.github/workflows/ci-plane-relay.yml`. Its owner pays the minutes. |
 | Tier | 9 | 1 to 9 | 1 is used first; workers of the same tier go first. |
 | Use | for jobs that have waited 3 minutes | at once, or 0 minutes to 24 hours | Only jobs that have waited this long for room go to the pool. |
