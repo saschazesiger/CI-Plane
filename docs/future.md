@@ -49,8 +49,9 @@ Once one is tried, it could get a preset with its default labels, as Blacksmith 
 
 ## 💡 Other ideas 📝
 
-- **Real minutes of other providers.** Pools of GitHub-hosted runners follow GitHub's billing ([Budget](pools.md#-budget));
-  those of Blacksmith and others are counted by CI-Plane, as their providers would need their own API.
+- **Real minutes of other providers.** Pools of GitHub-hosted runners follow GitHub's billing, pools on CircleCI its
+  credits ([Budget](pools.md#-budget)); those of Blacksmith and others are counted by CI-Plane, as their providers
+  would need their own API.
 - **A registry login per pool.** A private runner image that needs a login cannot be pulled on a pool's machine
   today. A login stored encrypted per pool, handed to the run with the configuration, would allow it.
 - **Cloud VMs as workers.** Start a VM at a cloud provider when the queue grows, add it as a worker, remove it when

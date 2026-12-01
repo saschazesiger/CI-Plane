@@ -1163,3 +1163,51 @@ func TestPoolProviderDownKeepsItsRunners(t *testing.T) {
 		t.Fatalf("judged gone while GitHub could not be asked: %s %q", x.State, x.Error)
 	}
 }
+
+// A pool on CircleCI with a budget in credits follows what CircleCI counts,
+// and counts the runners that ran since at the rate CircleCI charged.
+func TestBudgetInCreditsFollowsCircleCI(t *testing.T) {
+	r := newPoolRig(t)
+	r.eng.CircleCI, r.eng.CircleCIBilling = r.world, r.world
+	p := r.circlePool("CircleCI", 1, func(p *model.Pool) { p.BudgetKind, p.BudgetCredits = model.BudgetCredits, 310 })
+	// 250 credits in 25 minutes: 10 a minute.
+	r.world.SetUsage(p.ID, model.PoolUsage{Credits: 250, Minutes: 25}, nil)
+	a := r.queue("acme/api", 48) // four minutes of job (5 seconds a step), five started minutes of runner: 50 credits more
+	r.run(60)
+	if j := r.job(a); j.State != model.JobCompleted {
+		t.Fatalf("within the budget: %s %q\n%s", j.State, j.Reason, r.timeline(a))
+	}
+	got := r.poolRow(p.ID)
+	if got.Usage.At == 0 || got.Usage.Credits != 250 || got.Usage.CreditRate != 10 || got.Usage.OwnSec != 0 {
+		t.Fatalf("usage stored: %+v", got.Usage)
+	}
+	used := engine.PoolCredits(got, nil, r.clock.Load())
+	if used != 300 {
+		t.Fatalf("credits: %v (used %d s)", used, got.UsedSec)
+	}
+	b := r.queue("acme/api", 12)
+	r.run(25)
+	if j := r.job(b); j.State != model.JobCompleted {
+		t.Fatalf("still within the budget: %s %q", j.State, j.Reason)
+	}
+	// Now over it, by CI-Plane's own count, before CircleCI shows it.
+	c := r.queue("acme/api", 1)
+	r.pass(2)
+	if j := r.job(c); j.State != model.JobQueued || !strings.Contains(j.Reason, "of its 310 credits of CircleCI this month") {
+		t.Fatalf("over the budget: %s %q", j.State, j.Reason)
+	}
+
+	// CircleCI's next reading covers those runs: what CI-Plane counted is
+	// not counted twice.
+	r.world.SetUsage(p.ID, model.PoolUsage{Credits: 280, Minutes: 28}, nil)
+	r.advance(16 * 60)
+	r.pass(2)
+	got = r.poolRow(p.ID)
+	if used := engine.PoolCredits(got, nil, r.clock.Load()); used != 280 {
+		t.Fatalf("credits after the reading: %v (%+v)", used, got.Usage)
+	}
+	r.run(20)
+	if j := r.job(c); j.State != model.JobCompleted {
+		t.Fatalf("after the reading: %s %q", j.State, j.Reason)
+	}
+}

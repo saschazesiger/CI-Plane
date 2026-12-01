@@ -70,6 +70,10 @@ const usd = (v) => {
 };
 const usage = (p) => p.usage || { machines: [], budgets: [] };
 const num = (v) => (v || 0).toLocaleString('en');
+/** Whose numbers a pool's budget rests on. */
+const counter = (p) => (isCircle(p) ? 'CircleCI' : 'GitHub');
+/** Credits a minute, like 20 or 2.5. */
+const rate = (v) => (Math.round((v || 0) * 10) / 10).toLocaleString('en');
 /** Whose included minutes a pool uses: those of its enterprise, or of the owner of its repository. */
 const planOwner = (p) => (p.enterprise ? `the enterprise ${p.enterprise}` : ownerOf(p.repo));
 /** The budget on GitHub that stops usage and is closest to being used up. */
@@ -100,7 +104,7 @@ export function poolChip(p, d) {
   if (!p.enabled) return chip('', 'Switched off', 'ban');
   if (!d.publicUrl) return chip('error', 'Tunnel not connected', 'wifiOff');
   if (p.paused) return chip('warning', `Paused until ${hm(p.pausedUntil)}`, 'clock');
-  if (p.budgetWaits) return chip('warning', 'Waits for GitHub', 'alert');
+  if (p.budgetWaits) return chip('warning', `Waits for ${counter(p)}`, 'alert');
   if (p.budgetStop) return chip('warning', 'Budget used up', 'wallet');
   return chip('ok', 'On', 'check');
 }
@@ -126,6 +130,10 @@ function budgetMeterHtml(p) {
     const text = `${usd(b.consumedUsd)} of ${usd(b.amountUsd)}`;
     return `<span class="ds-meta">Budget ${esc(text)}</span>${meter(b.amountUsd ? share(b.consumedUsd, b.amountUsd) : 1, `Budget on GitHub of ${b.entity}`, text)}`;
   }
+  if (kind === 'credits') {
+    const text = `${num(p.credits)} of ${num(p.budgetCredits)}`;
+    return `<span class="ds-meta">Credits ${esc(text)}</span>${meter(share(p.credits, p.budgetCredits), `CircleCI credits of ${p.name} this month`, `${text} credits`)}`;
+  }
   if (kind === 'minutes' && p.budgetMin) {
     const text = `${p.usedMin} of ${p.budgetMin}`;
     return `<span class="ds-meta">Minutes ${esc(text)}</span>${meter(share(p.usedMin, p.budgetMin), `Runner minutes of ${p.name} this month`, `${text} minutes`)}`;
@@ -147,6 +155,7 @@ function budgetText(p) {
     case 'dollars': return `${usd(p.budgetUsd)}, as GitHub bills the minutes of ${p.repo}`;
     case 'free': return p.limitMin ? `Only the ${num(p.limitMin)} minutes included in the plan of ${ownerOf(p.repo)}` : `Only the minutes included in the plan of ${ownerOf(p.repo)}`;
     case 'github': return `The budgets set on GitHub for ${planOwner(p)}` + (p.limitMin ? `: no paid usage, so the ${num(p.limitMin)} minutes of the plan` : '');
+    case 'credits': return `${num(p.budgetCredits)} CircleCI credits`;
     default: return p.budgetMin ? `${p.budgetMin.toLocaleString('en')} runner minutes` : 'No limit';
   }
 }
@@ -184,7 +193,11 @@ function budgetLinesHtml(p) {
         : `<li><span>Budgets on GitHub</span><strong>${u.at ? 'None covers these minutes' : 'Not read yet'}</strong></li>`;
       break;
     }
+    case 'credits':
+      html += `<li><span>CircleCI credits</span><strong>${num(p.credits)} of ${num(p.budgetCredits)}${p.budgetStop && !p.budgetWaits ? ', used up' : ''}</strong>${bar(share(p.credits, p.budgetCredits))}</li>`;
+      break;
     default:
+      if (isCircle(p)) html += `<li><span>Credits this month</span><strong>${num(p.credits)}</strong></li>`;
   }
   if (p.limitMin > 0) {
     html += `<li><span>Included minutes of the plan</span><strong>${num(p.includedUsedMin)} of ${num(p.limitMin)}${p.includedUsedMin >= p.limitMin ? ', used up' : ''}</strong>${bar(share(p.includedUsedMin, p.limitMin))}</li>`;
@@ -204,9 +217,24 @@ function includedNoteHtml(p) {
   return `<p class="ds-meta">The plan (${esc(u.plan)}) includes ${num(u.includedMin)} minutes a month; ${who} have used ${num(Math.ceil(u.includedUsedMin))} of them.</p>`;
 }
 
+/** What CircleCI counted for the pool's project, or why CI-Plane estimates alone. */
+function circleCountHtml(p) {
+  const u = usage(p);
+  const project = (p.circleci && p.circleci.project) || 'the project';
+  if (!u.at) {
+    return '<p class="ds-meta">CI-Plane estimates the credits from the minutes of the runners it starts here' +
+      (u.error ? `. To see CircleCI's count: ${esc(sentence(u.error))}</p>` : ' until it has read the usage from CircleCI.</p>');
+  }
+  return `<p class="ds-meta">CircleCI counts ${num(Math.round(u.credits))} credits for the pipelines of ${esc(project)} this month` +
+    (u.creditRate ? `, at ${rate(u.creditRate)} credits a minute` : '') +
+    `; CI-Plane adds its estimate for the runner time CircleCI does not count yet. Read from CircleCI ${esc(ago(u.at))}.` +
+    (u.error && budgetKind(p) === 'minutes' ? ` The latest reading failed: ${esc(sentence(u.error))}` : '') + '</p>';
+}
+
 /** What GitHub counted, per machine, or why CI-Plane counts alone. */
 function githubCountHtml(p) {
   const u = usage(p);
+  if (isCircle(p)) return circleCountHtml(p);
   if (!u.at) {
     if (p.kind !== 'github') return '<p class="ds-meta">CI-Plane counts the minutes of the runners it starts here itself; the provider\'s bill may round them differently.</p>';
     const shared = (ctx.data.pools || []).some((o) => o.id !== p.id && o.repo.toLowerCase() === p.repo.toLowerCase());
@@ -298,13 +326,13 @@ function poolSheetHtml(p, d, workflowOpen) {
       busyButton('ds-btn ds-btn--text ds-sm', 'Try again now', 'Starting', 'Started', 'data-act="pool-resume"'));
   }
   if (p.budgetWaits) {
-    notes += alertHtml('warning', 'Waits for its usage from GitHub', `${esc(sentence(p.budgetStop))} It takes jobs again once CI-Plane can read it.`,
+    notes += alertHtml('warning', `Waits for its usage from ${counter(p)}`, `${esc(sentence(p.budgetStop))} It takes jobs again once CI-Plane can read it.`,
       busyButton('ds-btn ds-btn--text ds-sm', 'Check', 'Checking', 'Checked', 'data-act="pool-check"'));
   } else if (p.budgetStop) {
     notes += alertHtml('warning', 'The budget of this month is used up', `${esc(sentence(p.budgetStop))} ${esc(againText(p))}`);
   }
   if (usage(p).error && !p.budgetWaits && budgetKind(p) !== 'minutes') {
-    notes += alertHtml('warning', 'CI-Plane cannot read GitHub\'s numbers',
+    notes += alertHtml('warning', `CI-Plane cannot read ${counter(p)}'s numbers`,
       `${esc(sentence(usage(p).error))} It goes on with the last reading, from ${esc(ago(usage(p).at))}, for up to three hours.`);
   }
   const c = p.circleci || {};
@@ -461,7 +489,7 @@ const preset = (kind) => (ctx.data.presets || []).find((x) => x.kind === kind) |
 function valuesFrom(p) {
   const c = p.circleci || {};
   return { name: p.name, accountId: p.accountId, repo: p.repo, tier: p.tier, afterSec: p.afterSec, max: p.max, standard: p.standard, large: p.large,
-    budgetKind: budgetKind(p), budgetMin: p.budgetMin, budgetUsd: p.budgetUsd, enterprise: p.enterprise || '',
+    budgetKind: budgetKind(p), budgetMin: p.budgetMin, budgetUsd: p.budgetUsd, budgetCredits: p.budgetCredits || 0, enterprise: p.enterprise || '',
     project: c.project || '', definitionId: c.definitionId || '', branch: c.branch || '', runLimitMin: p.runLimitMin || 0 };
 }
 
@@ -494,30 +522,46 @@ const BUDGET_KINDS = [
   ['github', 'The budgets set on GitHub', 'Stops when a budget on GitHub that stops usage is used up. Organisations only.'],
 ];
 
+const CIRCLE_BUDGET_KINDS = [
+  ['minutes', 'Runner minutes', 'CI-Plane counts the minutes of the runners it starts.'],
+  ['credits', 'CircleCI credits', 'What CircleCI counts for the pipelines of the project, as it bills them.'],
+];
+
 /** The repository the form has chosen, with its owner's type and whether a token is stored for it. */
 function chosenRepo() {
   const value = $('#pool-repo')?.value || '';
   return (ctx.data.repos || []).find((r) => `${r.accountId}|${r.fullName}` === value) || null;
 }
 
-/** The budget's fields for a pool of GitHub-hosted runners: its kind, its amount and how CI-Plane reads GitHub's billing. */
+/** The budget's fields: for a pool of GitHub-hosted runners its kind, its amount and how CI-Plane reads GitHub's billing; on CircleCI minutes or credits. */
 function budgetFieldsHtml(v) {
   const kind = v.budgetKind || 'minutes';
   const minutesInput = `<div class="ds-input-group"><input class="ds-input" id="pool-budget" data-field="budgetMin" type="number" min="0" step="1" inputmode="numeric" value="${v.budgetMin || ''}" placeholder="No limit" aria-describedby="pool-budget-hint"><span class="ds-input-group__suffix" aria-hidden="true">minutes</span></div>`;
-  if (dlg.kind !== 'github') {
+  const circle = isCircle(dlg.kind);
+  if (dlg.kind !== 'github' && !circle) {
     return field('pool-budget', 'budgetMin', 'Monthly budget (optional)', minutesInput,
       'Runner minutes per calendar month; CI-Plane counts them. Used up, the pool takes no jobs until next month.');
   }
-  const repo = dlg.pool ? (ctx.data.repos || []).find((r) => r.accountId === v.accountId && r.fullName.toLowerCase() === (v.repo || '').toLowerCase()) : null;
-  const stored = repo ? repo.hasUsageToken : false;
-  return '<fieldset class="ds-fieldset" id="pool-budget-set"><legend class="ds-fieldset__legend">Monthly budget</legend>' +
+  const kinds = circle ? CIRCLE_BUDGET_KINDS : BUDGET_KINDS;
+  const head = '<fieldset class="ds-fieldset" id="pool-budget-set"><legend class="ds-fieldset__legend">Monthly budget</legend>' +
     '<div class="ds-radios" role="radiogroup" aria-label="What limits the pool each month" id="pool-budget-kind" data-field="budgetKind" tabindex="-1">' +
-    BUDGET_KINDS.map(([k, label, hint]) => `<label class="ds-radio"><input type="radio" name="pool-budget-kind" value="${k}"${k === kind ? ' checked' : ''}>` +
+    kinds.map(([k, label, hint]) => `<label class="ds-radio"><input type="radio" name="pool-budget-kind" value="${k}"${k === kind ? ' checked' : ''}>` +
       `<span><strong>${label}</strong><small>${hint}</small></span></label>`).join('') +
     '</div>' +
-    `<div class="ds-form-grid ds-form-grid--2">` +
+    '<div class="ds-form-grid ds-form-grid--2">' +
       `<div class="ds-field" id="pool-budget-min-field"${kind === 'minutes' ? '' : ' hidden'}><label class="ds-field__label" for="pool-budget">Runner minutes per month</label>${minutesInput}` +
-        '<small class="ds-field__hint" id="pool-budget-hint">Empty or 0: no limit.</small></div>' +
+        '<small class="ds-field__hint" id="pool-budget-hint">Empty or 0: no limit.</small></div>';
+  if (circle) {
+    return head +
+      `<div class="ds-field" id="pool-budget-credits-field"${kind === 'credits' ? '' : ' hidden'}><label class="ds-field__label" for="pool-budget-credits">CircleCI credits per month</label>` +
+        `<div class="ds-input-group"><input class="ds-input" id="pool-budget-credits" data-field="budgetCredits" type="number" min="1" max="100000000" step="1" inputmode="numeric" value="${v.budgetCredits || ''}" aria-describedby="pool-budget-credits-hint"><span class="ds-input-group__suffix" aria-hidden="true">credits</span></div>` +
+        '<small class="ds-field__hint" id="pool-budget-credits-hint">Per calendar month (UTC). CircleCI\'s Free plan has 30,000 credits a month; CI-Plane counts the credits CircleCI reports for this pool\'s project and stops the pool before the budget is used up. ' +
+        'Other projects of the organisation use the same credits without CI-Plane seeing them.</small></div>' +
+      '</div></fieldset>';
+  }
+  const repo = dlg.pool ? (ctx.data.repos || []).find((r) => r.accountId === v.accountId && r.fullName.toLowerCase() === (v.repo || '').toLowerCase()) : null;
+  const stored = repo ? repo.hasUsageToken : false;
+  return head +
       `<div class="ds-field" id="pool-budget-usd-field"${kind === 'dollars' ? '' : ' hidden'}><label class="ds-field__label" for="pool-budget-usd">US dollars per month</label>` +
         `<div class="ds-input-group"><span class="ds-input-group__prefix" aria-hidden="true">$</span><input class="ds-input" id="pool-budget-usd" data-field="budgetUsd" type="number" min="1" max="1000000" step="1" inputmode="numeric" value="${v.budgetUsd || ''}" aria-describedby="pool-budget-usd-hint"></div>` +
         '<small class="ds-field__hint" id="pool-budget-usd-hint">What GitHub bills after the included minutes.</small></div>' +
@@ -539,8 +583,13 @@ function budgetFieldsHtml(v) {
 
 /** Shows the fields that belong to the chosen budget and to the owner of the chosen repository. */
 function syncBudgetFields() {
-  if (dlg.kind !== 'github' || !$('#pool-budget-set')) return;
+  if (!$('#pool-budget-set')) return;
   const kind = $('input[name="pool-budget-kind"]:checked')?.value || 'minutes';
+  if (isCircle(dlg.kind)) {
+    $('#pool-budget-min-field').hidden = kind !== 'minutes';
+    $('#pool-budget-credits-field').hidden = kind !== 'credits';
+    return;
+  }
   const repo = chosenRepo();
   const user = repo && repo.ownerType === 'User';
   const org = repo && repo.ownerType === 'Organization';
@@ -599,6 +648,8 @@ function formStepHtml() {
   const circle = isCircle(dlg.kind);
   const docs = x.docs ? ` <a href="${esc(x.docs)}" target="_blank" rel="noopener">${circle ? 'Resource classes' : 'Machines'} of ${esc(x.label)}${icon('external', 16)}</a>` : '';
   const machine = circle ? 'Resource class' : 'Machine';
+  // A budget with a choice of kinds gets a fieldset of its own, below the grid.
+  const ownBudget = dlg.kind === 'github' || circle;
   return (x.hint ? alertHtml('', x.label, esc(x.hint) + docs) : '') +
     field('pool-name', 'name', 'Name', `<input class="ds-input" id="pool-name" data-field="name" autocomplete="off" maxlength="40" value="${esc(v.name)}" aria-describedby="pool-name-hint">`,
       'Shown in CI-Plane, on jobs that ran here.') +
@@ -620,13 +671,13 @@ function formStepHtml() {
     '<div class="ds-form-grid ds-form-grid--2">' +
       field('pool-max', 'max', 'Runners at the same time', `<input class="ds-input" id="pool-max" data-field="max" type="number" min="1" max="100" step="1" inputmode="numeric" value="${esc(v.max)}" aria-describedby="pool-max-hint">`,
         'Your plan with the provider may have a lower limit.') +
-      (dlg.kind === 'github' ? '' : budgetFieldsHtml(v)) +
+      (ownBudget ? '' : budgetFieldsHtml(v)) +
       field('pool-standard', 'standard', `${machine} for standard jobs`, `<input class="ds-input" id="pool-standard" data-field="standard" autocomplete="off" spellcheck="false" value="${esc(v.standard)}" aria-describedby="pool-standard-hint">`,
         circle ? 'A resource class of CircleCI\'s machine executor, like large (4 vCPU, 15 GB).' : 'The runs-on label of the machine, like ubuntu-latest.') +
       field('pool-large', 'large', `${machine} for large jobs (optional)`, `<input class="ds-input" id="pool-large" data-field="large" autocomplete="off" spellcheck="false" value="${esc(v.large)}" aria-describedby="pool-large-hint">`,
         circle ? 'Like xlarge (8 vCPU, 32 GB). Leave it empty, and jobs with the label large never go to this pool.' : 'Leave it empty, and jobs with the label large never go to this pool.') +
     '</div>' +
-    (dlg.kind === 'github' ? budgetFieldsHtml(v) : '');
+    (ownBudget ? budgetFieldsHtml(v) : '');
 }
 
 /** The fields of a pool on CircleCI: its project, its pipeline, the plan and the API token. */
@@ -692,8 +743,9 @@ function readPoolForm() {
     max: num('#pool-max'),
     standard: $('#pool-standard').value.trim(),
     large: $('#pool-large').value.trim(),
-    budgetKind: dlg.kind === 'github' ? ($('input[name="pool-budget-kind"]:checked')?.value || 'minutes') : 'minutes',
+    budgetKind: dlg.kind === 'github' || circle ? ($('input[name="pool-budget-kind"]:checked')?.value || 'minutes') : 'minutes',
     budgetMin: num('#pool-budget'),
+    budgetCredits: $('#pool-budget-credits') ? num('#pool-budget-credits') : 0,
     budgetUsd: $('#pool-budget-usd') ? num('#pool-budget-usd') : 0,
     enterprise: $('#pool-enterprise') && !$('#pool-enterprise-field').hidden ? $('#pool-enterprise').value.trim() : '',
     usageToken: $('#pool-token') && !$('#pool-token-field').hidden ? $('#pool-token').value.trim() : '',
@@ -720,7 +772,8 @@ async function submitPool(event) {
     if (!dlg.values || kind !== dlg.kind) {
       const x = preset(kind);
       dlg.values = { name: x.name, accountId: dlg.values?.accountId || 0, repo: dlg.values?.repo || '', tier: MAX_TIER, afterSec: 180, max: 5, standard: x.standard, large: x.large,
-        budgetKind: 'minutes', budgetMin: 0, budgetUsd: 0, enterprise: '',
+        // CircleCI's Free plan: what most of its pools have to spend.
+        budgetKind: isCircle(kind) ? 'credits' : 'minutes', budgetMin: 0, budgetUsd: 0, budgetCredits: isCircle(kind) ? 30000 : 0, enterprise: '',
         project: dlg.values?.project || '', definitionId: dlg.values?.definitionId || '', branch: dlg.values?.branch || '',
         runLimitMin: dlg.values?.runLimitMin || (ctx.data.circleciRunLimits || [60])[0] };
     }
@@ -746,7 +799,7 @@ async function submitPool(event) {
   // The list and the sheet show it at once; the check says whether its repository is ready.
   const d = ctx.data;
   const i = d.pools.findIndex((p) => p.id === saved.id);
-  const shown = { active: 0, usedMin: 0, ownMin: 0, spentUsd: 0, limitMin: 0, includedUsedMin: 0, budgetStop: '', budgetWaits: false, nextPauseSec: 60, ...(i >= 0 ? d.pools[i] : {}), ...saved, paused: false };
+  const shown = { active: 0, usedMin: 0, ownMin: 0, spentUsd: 0, credits: 0, limitMin: 0, includedUsedMin: 0, budgetStop: '', budgetWaits: false, nextPauseSec: 60, ...(i >= 0 ? d.pools[i] : {}), ...saved, paused: false };
   if (isCircle(saved) && body.circleToken) shown.hasCircleToken = true;
   if (i >= 0) d.pools[i] = shown;
   else d.pools.push(shown);

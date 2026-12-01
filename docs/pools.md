@@ -157,7 +157,7 @@ sequenceDiagram
    pipeline that runs another config gets nothing, and the pool [pauses](#-when-a-pool-fails).
 
 **Fields of a pool on CircleCI** (the others are those of every pool, [below](#-fields); there is no repository,
-and the budget is in runner minutes)
+and the budget is in runner minutes or in credits of CircleCI, [below](#-budget))
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -172,9 +172,11 @@ and the budget is in runner minutes)
 
 - **Time.** CircleCI ends a job after 1 hour on the Free plan, 3 on Performance, 5 on Scale. Choose the plan in the
   pool: a job that runs longer is ended by CI-Plane shortly before, and not run again.
-- **Credits.** Each runner is a job on a machine of CircleCI, billed in credits by the minute and resource class,
-  from the moment the machine starts until the runner exits: about a minute more than the job, plus the pull of the
-  images. A runner that gets no job within 20 minutes stops by itself.
+- **Credits.** Each runner is a job on a machine of CircleCI, billed in credits by the minute and resource class
+  (`medium` 10 a minute, `large` 20), from the moment the machine starts until the runner exits: about a minute more
+  than the job, plus the pull of the images. A runner that gets no job within 20 minutes stops by itself. A budget in
+  credits stops the pool before they are used up ([Budget](#-budget)); once CircleCI blocks its jobs anyway, the
+  pool [pauses](#-when-a-pool-fails).
 - **Terms of use.** Running the runner of another CI on CircleCI's machines is not forbidden in so many words by its
   acceptable use policy, but the terms of service apply: read them for your plan.
 - **The pipelines are what containers are on a worker.** CI-Plane follows the workflow of each runner's pipeline: a
@@ -227,7 +229,7 @@ A job whose last start failed on a pool tries anything else first, as on a worke
 | Runners at the same time | 5 | 1 to 100 | Your plan or provider may have its own limit of parallel jobs. |
 | Machine for standard jobs | see [Providers](#-providers) | a `runs-on` label | |
 | Machine for large jobs | see [Providers](#-providers) | a `runs-on` label, or empty | Empty: large jobs do not go to this pool. |
-| Budget | runner minutes, 0 (no limit) | runner minutes (0 to 10,000,000), US dollars (1 to 1,000,000), only the included minutes, the budgets set on GitHub | Per calendar month. All but minutes are for GitHub-hosted runners only. See [below](#-budget). |
+| Budget | runner minutes, 0 (no limit) | runner minutes (0 to 10,000,000), US dollars (1 to 1,000,000), only the included minutes, the budgets set on GitHub, credits (1 to 100,000,000) | Per calendar month. Dollars, included minutes and the budgets on GitHub are for GitHub-hosted runners only, credits for pools on CircleCI. See [below](#-budget). |
 | Enterprise | empty | the short name of an enterprise | Only for *the budgets set on GitHub*, when the organisation belongs to an enterprise. See [below](#-budget). |
 | Token to read the billing | | a token of a person | For a relay repository of a personal account, and for the budgets of an enterprise. See [below](#-reading-githubs-billing). |
 | On | on | | Off: the pool takes no new jobs; its runners finish. |
@@ -239,7 +241,7 @@ A pool with runners on it cannot be removed: switch it off, wait until they are 
 The budget limits what a pool uses per calendar month, in UTC. When it is used up, the pool takes no new jobs until
 the first day of the next month or until the budget allows it again; runners already on it finish. The event *… has
 used …* or *… has cost …* appears on the overview, and a waiting job's reason says why the pool is left out. There
-are four kinds:
+are five kinds:
 
 | Budget | The pool stops when | For |
 |---|---|---|
@@ -247,6 +249,7 @@ are four kinds:
 | **US dollars** | GitHub bills this much for the Actions minutes of its relay repository this month, priced per machine | GitHub-hosted runners |
 | **Only the included minutes** | GitHub bills the owner anything for Actions minutes this month, in any repository | GitHub-hosted runners |
 | **The budgets set on GitHub** | a budget on GitHub that stops usage and covers the relay repository's Actions minutes is used up | GitHub-hosted runners of organisations |
+| **Credits** | the pipelines of its project have used this many credits of CircleCI this month | CircleCI |
 
 **Runner minutes** are what CI-Plane counts itself: from the moment a runner is online until it is gone, every
 started minute, per runner. A runner that never came online counts nothing. For a pool of GitHub-hosted runners whose
@@ -254,6 +257,15 @@ billing CI-Plane can read, GitHub's count of the relay repository counts when it
 minute a machine needs to start the runner. Every minute counts the same, whatever the machine: for a pool with a
 [larger runner](https://docs.github.com/en/actions/reference/runners/github-hosted-runners), dollars are the better
 measure.
+
+**Credits** are what CircleCI counts for the runs of CI-Plane's workflow in the pool's project, as its Insights
+show them a few minutes after a run has ended. CI-Plane reads them every 15 minutes, and adds what its runners have run
+since, at the credits a minute CircleCI charged so far (20 a minute before it has charged any): the pool rather stops a
+little early than late. CircleCI shows no plan and no credits left through its API, so the budget is the number you
+enter: **30,000 a month** on CircleCI's Free plan, where CircleCI blocks the jobs once they are used up and bills
+nothing. Other projects of the same organisation on CircleCI use the same credits without CI-Plane seeing them: give
+the pool a budget that leaves room for them. The month is the calendar month in UTC; CircleCI may renew the credits
+of a plan on another day.
 
 **US dollars** are what GitHub bills after the included minutes, as its usage report says, per machine at its own
 price. GitHub shows its numbers a few hours late, so CI-Plane adds the minutes it counted that GitHub does not show yet,

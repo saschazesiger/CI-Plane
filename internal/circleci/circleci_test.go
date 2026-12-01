@@ -94,6 +94,22 @@ func (f *fake) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == "GET" && p == "/me":
 		reply(200, map[string]string{"id": "u1", "login": "mia"})
+	case r.Method == "GET" && p == "/insights/gh/acme/relay/workflows/ci-plane-relay":
+		q := r.URL.Query()
+		if q.Get("all-branches") != "true" || q.Get("start-date") != "2026-11-01T00:00:00Z" {
+			reply(400, map[string]string{"message": "bad query " + r.URL.RawQuery})
+			return
+		}
+		if q.Get("page-token") == "" {
+			reply(200, map[string]any{"next_page_token": "p2", "items": []map[string]any{
+				{"duration": 191, "created_at": "2026-11-20T08:57:55.402Z", "credits_used": 64, "status": "success"},
+				{"duration": 30, "created_at": "2026-10-31T23:59:00Z", "credits_used": 10, "status": "success"}, // last month
+			}})
+			return
+		}
+		reply(200, map[string]any{"next_page_token": nil, "items": []map[string]any{
+			{"duration": 369, "created_at": "2026-11-21T08:57:11.664Z", "credits_used": 124, "status": "canceled"},
+		}})
 	case r.Method == "GET" && p == "/project/gh/acme/relay/envvar":
 		items := []map[string]string{}
 		for _, n := range f.envVars {
@@ -519,6 +535,25 @@ func TestStartByDefinition(t *testing.T) {
 	if e.fake.triggerAt[0] != "/project/circleci/x/y/pipeline/run" || b["definition_id"] != "dddddddd-0000-0000-0000-000000000000" ||
 		fmt.Sprint(b["config"]) != "map[branch:main]" || fmt.Sprint(b["checkout"]) != "map[branch:main]" {
 		t.Fatalf("trigger: %s %v", e.fake.triggerAt[0], b)
+	}
+}
+
+func TestPoolUsage(t *testing.T) {
+	e := newEnv(t)
+	e.s.now = func() time.Time { return time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC) }
+	u, err := e.s.PoolUsage(ctx, e.pool, 2026, time.November)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.Month != "2026-11" || u.Credits != 188 || u.Minutes < 9.33 || u.Minutes > 9.34 {
+		t.Fatalf("usage: %+v", u)
+	}
+	// A refused token says so.
+	if err := e.st.Tx(func(tx *store.Tx) error { return e.box.Put(tx, api.CircleCITokenName(e.pool.ID), []byte("wrong")) }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.s.PoolUsage(ctx, e.pool, 2026, time.November); err == nil || !strings.Contains(err.Error(), "401") {
+		t.Fatalf("refused: %v", err)
 	}
 }
 
