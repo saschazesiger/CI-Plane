@@ -23,7 +23,7 @@ function repoRow(p) {
     `<td class="ds-col--secondary ds-nowrap">${p.lastJobAt ? ago(p.lastJobAt) : 'never'}</td>` +
     `<td><div class="ds-field"><label class="ds-sr" for="limit-r${p.id}">Parallel jobs of ${esc(p.fullName)}, 0 for no limit</label>` +
       `<input class="ds-input cp-limit" id="limit-r${p.id}" type="number" min="0" max="1000" step="1" inputmode="numeric" value="${p.maxParallel}" data-limit-repo="${p.id}" data-name="${esc(p.fullName)}"></div></td>` +
-    `<td class="ds-table__actions"><span class="ds-hover-actions"><button class="ds-btn ds-btn--text ds-sm" type="button" data-deactivate="${p.id}" data-name="${esc(p.fullName)}" aria-label="Deactivate ${esc(p.fullName)}">${icon('power', 16)}Deactivate</button></span></td></tr>`;
+    `<td class="ds-table__actions"><button class="ds-btn ds-btn--text ds-btn--adaptive ds-sm" type="button" data-deactivate="${p.id}" data-name="${esc(p.fullName)}" aria-label="Deactivate ${esc(p.fullName)}" data-tip="Deactivate">${icon('power', 16)}<span class="ds-btn__label">Deactivate</span></button></td></tr>`;
 }
 
 function accountCard(a) {
