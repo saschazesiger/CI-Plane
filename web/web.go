@@ -8,5 +8,5 @@ import "embed"
 
 // FS is the interface as served at /.
 //
-//go:embed index.html favicon.svg theme.css app.css app
+//go:embed index.html favicon.png logo.png theme.css app.css app
 var FS embed.FS

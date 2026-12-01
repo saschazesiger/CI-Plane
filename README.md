@@ -1,6 +1,8 @@
 <div align="center">
 
-# ✈️ CI-Plane
+<img src="docs/images/logo.png" alt="CI-Plane" width="96">
+
+# CI-Plane
 
 **Ephemeral, self-hosted GitHub Actions runners on your own Linux servers.**<br>
 One container with a web interface. Every job gets a fresh runner and its own Docker daemon, and leaves nothing behind.
