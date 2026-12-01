@@ -548,7 +548,8 @@ function budgetFieldsHtml(v) {
     kinds.map(([k, label, hint]) => `<label class="ds-radio"><input type="radio" name="pool-budget-kind" value="${k}"${k === kind ? ' checked' : ''}>` +
       `<span><strong>${label}</strong><small>${hint}</small></span></label>`).join('') +
     '</div>' +
-    '<div class="ds-form-grid ds-form-grid--2">' +
+    // One field shows at a time; the long hint of credits needs the whole width.
+    `<div class="${circle ? 'ds-stack' : 'ds-form-grid ds-form-grid--2'}">` +
       `<div class="ds-field" id="pool-budget-min-field"${kind === 'minutes' ? '' : ' hidden'}><label class="ds-field__label" for="pool-budget">Runner minutes per month</label>${minutesInput}` +
         '<small class="ds-field__hint" id="pool-budget-hint">Empty or 0: no limit.</small></div>';
   if (circle) {
