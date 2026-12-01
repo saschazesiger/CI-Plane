@@ -710,6 +710,15 @@ func TestPoolByRepositoryOnly(t *testing.T) {
 	if cc2["name"] != "CircleCI (acme) 2" {
 		t.Fatalf("second: %v", cc2)
 	}
+	// One repository serves a pool of GitHub-hosted runners and one on
+	// CircleCI at once: each has its file there, and only GitHub bills
+	// GitHub's minutes.
+	both := r.expect(r.local_("POST", "/api/pools", map[string]any{"kind": "circleci", "accountId": 2, "repo": "acme/relay"}), 200).body["pool"].(map[string]any)
+	if both["repo"] != "acme/relay" || gh["repo"] != "acme/relay" {
+		t.Fatalf("both on one repository: %v %v", gh, both)
+	}
+	r.expect(r.local_("DELETE", fmt.Sprintf("/api/pools/%v", both["id"]), nil), 200)
+
 	// A repository whose config CI-Plane may not write says why.
 	relay.writeErr = FieldError{Field: "repo", Message: "give the GitHub App of acme Contents and Workflows"}
 	bad = r.expect(r.local_("POST", "/api/pools", map[string]any{"kind": "circleci", "accountId": 2, "repo": "acme/relay"}), 400)

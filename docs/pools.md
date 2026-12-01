@@ -175,6 +175,10 @@ sequenceDiagram
 Give the project **no environment variables** and leave *dynamic config* off: a project with either gets no runners
 ([Security](#-security)).
 
+The repository may be the one of a pool of GitHub-hosted runners too: each pool has its own file there, the relay
+workflow starts only when CI-Plane dispatches it, and the config's workflow only when CI-Plane names a runner. A
+commit of either file starts a pipeline on CircleCI that runs nothing and costs no credits.
+
 **Defaults**, under **More settings**: resource classes `medium` (2 CPUs, 7.5 GB) and `large` (4 CPUs, 15 GB), tier 9
 for jobs that have waited 3 minutes, 5 runners, a budget of 30,000 credits a month and the Free plan, as CircleCI's
 Free plan has.
