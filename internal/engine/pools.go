@@ -72,9 +72,45 @@ const poolStartLimit = 10 * time.Minute
 // with the runners: one listing covers the runs of all of them.
 var allPools = model.Worker{ID: -1 << 62, Name: "pools"}
 
-// poolRunLimit is how long a runner may live on a pool: a little less than
-// the six hours after which the relay workflow ends its run.
-const poolRunLimit = 350 * time.Minute
+// poolRunMargin is how much earlier than the provider CI-Plane ends a
+// runner on a pool: the relay workflow ends its run after six hours, so a
+// runner lives 350 minutes there.
+const poolRunMargin = 10 * time.Minute
+
+// runNoun is what runs one runner on the pool with that worker id, for
+// messages.
+func (e *Engine) runNoun(workerID int64) string {
+	noun := model.Pool{}.RunNoun()
+	_ = e.st.View(func(tx *store.Tx) error {
+		if p, err := tx.Pool(-workerID); err == nil {
+			noun = p.RunNoun()
+		}
+		return nil
+	})
+	return noun
+}
+
+// poolRunLimitMin is how many minutes the provider of the pool with that
+// worker id lets a run take.
+func (s *snapshot) poolRunLimitMin(workerID int64) int {
+	for _, p := range s.pools {
+		if p.WorkerID() == workerID {
+			return p.RunLimit()
+		}
+	}
+	return model.DefaultRunLimitMin
+}
+
+// poolRunLimit is how long a runner may live on the pool with that worker
+// id: a little less than the provider lets a run take.
+func (s *snapshot) poolRunLimit(workerID int64) time.Duration {
+	return time.Duration(s.poolRunLimitMin(workerID))*time.Minute - poolRunMargin
+}
+
+// poolRunLimitText says the limit of a run on a pool in words.
+func (s *snapshot) poolRunLimitText(workerID int64) string {
+	return "just under " + span(s.poolRunLimitMin(workerID)*60)
+}
 
 // poolWorker is the stand-in worker of a pool.
 func poolWorker(p model.Pool) model.Worker {
@@ -89,15 +125,90 @@ func sameHost(r model.Runner, w model.Worker) bool {
 	return r.WorkerID == w.ID
 }
 
-// fleetOf returns what runs the runners of a worker.
+// poolHosts returns what runs the runners of the pools of a kind, nil if
+// nothing does here.
+func (e *Engine) poolHosts(kind string) Hosts {
+	if kind == model.PoolCircleCI {
+		return e.CircleCI
+	}
+	return e.Relay
+}
+
+// fleetOf returns what runs the runners of a worker or a pool.
 func (e *Engine) fleetOf(workerID int64) Hosts {
 	if !model.IsPool(workerID) {
 		return e.fleet
 	}
-	if e.Relay == nil {
-		return noRelay{}
+	if workerID == allPools.ID {
+		return anyPool{e}
 	}
-	return e.Relay
+	var p model.Pool
+	if err := e.st.View(func(tx *store.Tx) error {
+		var err error
+		p, err = tx.Pool(-workerID)
+		return err
+	}); err != nil {
+		// A pool that was removed, or a store that cannot be read: ask
+		// every provider, each of which knows its own runners.
+		return anyPool{e}
+	}
+	if h := e.poolHosts(p.Kind); h != nil {
+		return h
+	}
+	return noRelay{}
+}
+
+// anyPool stands for the pools of all providers as one host: its listing
+// is that of all of them, and a runner is removed from the one that knows
+// it. Each provider lists only the runners it started, and answers for
+// those it cannot ask right now that they are running, so one provider
+// that cannot be reached never makes the runners of another look gone.
+type anyPool struct{ e *Engine }
+
+func (a anyPool) all() []Hosts {
+	var out []Hosts
+	for _, h := range []Hosts{a.e.Relay, a.e.CircleCI} {
+		if h != nil {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
+func (a anyPool) Start(context.Context, model.Worker, RunnerSpec) error { return errNoRelay }
+
+func (a anyPool) Remove(ctx context.Context, w model.Worker, runner string) error {
+	for _, h := range a.all() {
+		if err := h.Remove(ctx, w, runner); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (a anyPool) List(ctx context.Context, w model.Worker) ([]Container, error) {
+	all := a.all()
+	if len(all) == 0 {
+		return nil, errNoRelay
+	}
+	var out []Container
+	for _, h := range all {
+		list, err := h.List(ctx, w)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, list...)
+	}
+	return out, nil
+}
+
+func (a anyPool) Status(workerID int64) WorkerStatus {
+	for _, h := range a.all() {
+		if st := h.Status(workerID); st.Connected {
+			return st
+		}
+	}
+	return WorkerStatus{Error: errNoRelay.Error()}
 }
 
 // workerOf reads a worker, or the stand-in of a pool.
@@ -520,9 +631,8 @@ func (e *Engine) poolFailed(poolID int64, created int64, reason string) {
 		p.Fails++
 		pause := model.PoolPauseSec(p.Fails)
 		p.PausedUntil, p.PauseReason = e.now()+int64(pause)*1000, reason
-		event(tx, model.LevelWarn, "pool.paused", fmt.Sprintf("%s pauses for %s after %s: %s. Jobs go to the other workers and pools meanwhile; then it is tried again. "+
-			"The latest runs of %s in %s show what happened there",
-			p.Name, span(pause), failedStarts(p.Fails), reason, model.RelayWorkflow, p.Repo), 0, "", p.WorkerID())
+		event(tx, model.LevelWarn, "pool.paused", fmt.Sprintf("%s pauses for %s after %s: %s. Jobs go to the other workers and pools meanwhile; then it is tried again. %s",
+			p.Name, span(pause), failedStarts(p.Fails), reason, p.Runs()), 0, "", p.WorkerID())
 		return tx.SavePool(p)
 	})
 	if err != nil {
@@ -589,7 +699,7 @@ func (noRelay) Status(int64) WorkerStatus { return WorkerStatus{Error: errNoRela
 // a worker: a runner whose run ended has ended. Only while runners are on a
 // pool: each listing is a request to GitHub per repository.
 func (e *Engine) watchPools(ctx context.Context, s *snapshot) {
-	if e.Relay == nil {
+	if e.Relay == nil && e.CircleCI == nil {
 		return
 	}
 	busy := false
@@ -603,7 +713,7 @@ func (e *Engine) watchPools(ctx context.Context, s *snapshot) {
 	}
 	e.spawn(ctx, "list:pools", time.Minute, func(ctx context.Context) time.Duration {
 		started := e.now()
-		list, err := e.Relay.List(ctx, allPools)
+		list, err := anyPool{e}.List(ctx, allPools)
 		if err != nil {
 			return 15 * time.Second
 		}

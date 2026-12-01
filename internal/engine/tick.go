@@ -71,8 +71,8 @@ func (e *Engine) load() (*snapshot, error) {
 		// Not in s.workers: a pool has no load to measure and is picked by
 		// rules of its own (pickPool).
 		s.worker[p.WorkerID()] = poolWorker(p)
-		if e.Relay != nil {
-			s.status[p.WorkerID()] = e.Relay.Status(p.WorkerID())
+		if h := e.poolHosts(p.Kind); h != nil {
+			s.status[p.WorkerID()] = h.Status(p.WorkerID())
 		}
 	}
 	for _, j := range s.jobs {
@@ -304,11 +304,11 @@ func (e *Engine) superviseRunners(ctx context.Context, s *snapshot) bool {
 				e.toCleaning(r.ID, fmt.Sprintf("the job ran longer than the limit of %d hours", s.set.JobTimeoutSec/3600),
 					"Job exceeded the time limit; removing the runner")
 				dirty = true
-			case model.IsPool(r.WorkerID) && s.now-r.StartedAt > poolRunLimit.Milliseconds():
+			case model.IsPool(r.WorkerID) && s.now-r.StartedAt > s.poolRunLimit(r.WorkerID).Milliseconds():
 				// Ended here, as a job that ran too long: the run would
 				// end by itself a little later, which would look like a
 				// lost machine and have the job run again.
-				e.toCleaning(r.ID, "the job ran into the limit of a run on a pool, just under 6 hours",
+				e.toCleaning(r.ID, "the job ran into the limit of a run on a pool, "+s.poolRunLimitText(r.WorkerID),
 					"Job exceeded the time a run on a pool may take; removing the runner")
 				dirty = true
 			}
@@ -430,6 +430,7 @@ func (e *Engine) provision(ctx context.Context, r model.Runner) time.Duration {
 		spec.MemMB, spec.MemMaxMB, spec.SliceMemMB, spec.CPUPriority = 0, 0, 0, ""
 		spec.Machine, spec.Repo, spec.RelayAccount = pool.Machine(sizeName(set, r.Size)), pool.Repo, pool.AccountID
 		spec.GitHubHosted = pool.Kind == model.PoolGitHub
+		spec.Pool = pool.ID
 	}
 	if err := fleet.Start(ctx, w, spec); err != nil {
 		// A worker that is not reachable did not fail to start anything.
@@ -873,13 +874,19 @@ func (e *Engine) compareContainers(ctx context.Context, w model.Worker, list []C
 			continue
 		}
 		what := "its container is gone"
+		run := ""
+		if model.IsPool(w.ID) {
+			run = e.runNoun(r.WorkerID)
+		}
 		switch {
 		case model.IsPool(w.ID) && !ok:
-			what = "its run of the relay workflow is gone"
+			what = "its " + run + " is gone"
 		case model.IsPool(w.ID) && c.ExitCode == 0:
-			what = "its run of the relay workflow ended"
+			what = "its " + run + " ended"
+		case model.IsPool(w.ID) && strings.HasSuffix(run, "CircleCI"):
+			what = "its " + run + " failed or was cancelled; its log on CircleCI says why"
 		case model.IsPool(w.ID):
-			what = "its run of the relay workflow failed or was cancelled; its log on GitHub says why"
+			what = "its " + run + " failed or was cancelled; its log on GitHub says why"
 		case ok:
 			what = fmt.Sprintf("its container exited with code %d", c.ExitCode)
 		}
@@ -949,7 +956,7 @@ func (e *Engine) compareContainers(ctx context.Context, w model.Worker, list []C
 			}
 			_ = e.st.Tx(func(tx *store.Tx) error {
 				if model.IsPool(w.ID) {
-					event(tx, model.LevelWarn, "pool.orphan", "Stopped a run of the relay workflow for "+name+", which no runner belongs to", 0, "", 0)
+					event(tx, model.LevelWarn, "pool.orphan", "Stopped a run of the relay workflow or a pipeline on CircleCI for "+name+", which no runner belongs to", 0, "", 0)
 					return nil
 				}
 				event(tx, model.LevelWarn, "worker.orphan", "Removed leftover containers of "+name+", which no runner belongs to", 0, "", w.ID)

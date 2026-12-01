@@ -125,6 +125,8 @@ func Open(dir string) (*Store, error) {
 		{"pools", "budget_usd", "INTEGER NOT NULL DEFAULT 0"},
 		{"pools", "usage", "TEXT NOT NULL DEFAULT ''"},
 		{"pools", "enterprise", "TEXT NOT NULL DEFAULT ''"},
+		{"pools", "run_limit_min", "INTEGER NOT NULL DEFAULT 0"},
+		{"pools", "circleci", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		if err := addColumn(db, c.table, c.column, c.def); err != nil {
 			db.Close()
@@ -595,17 +597,21 @@ func (t *Tx) DeleteWorker(id int64) error {
 // --- pools -----------------------------------------------------------------
 
 const poolCols = `id, name, kind, account_id, repo, tier, position, enabled, after_sec, max, standard, large, budget_min,
- month, used_sec, fails, paused_until, pause_reason, created_at, budget_kind, budget_usd, usage, enterprise`
+ month, used_sec, fails, paused_until, pause_reason, created_at, budget_kind, budget_usd, usage, enterprise, run_limit_min, circleci`
 
 func scanPool(r interface{ Scan(...any) error }) (model.Pool, error) {
 	var p model.Pool
-	var usage string
+	var usage, circle string
 	err := r.Scan(&p.ID, &p.Name, &p.Kind, &p.AccountID, &p.Repo, &p.Tier, &p.Position, &p.Enabled, &p.AfterSec, &p.Max, &p.Standard, &p.Large,
-		&p.BudgetMin, &p.Month, &p.UsedSec, &p.Fails, &p.PausedUntil, &p.PauseReason, &p.CreatedAt, &p.BudgetKind, &p.BudgetUSD, &usage, &p.Enterprise)
+		&p.BudgetMin, &p.Month, &p.UsedSec, &p.Fails, &p.PausedUntil, &p.PauseReason, &p.CreatedAt, &p.BudgetKind, &p.BudgetUSD, &usage, &p.Enterprise,
+		&p.RunLimitMin, &circle)
 	if err == nil && usage != "" {
 		// A reading that cannot be decoded is as good as none: the next
 		// one replaces it.
 		_ = json.Unmarshal([]byte(usage), &p.Usage)
+	}
+	if err == nil && circle != "" {
+		err = json.Unmarshal([]byte(circle), &p.CircleCI)
 	}
 	return p, err
 }
@@ -619,15 +625,26 @@ func usageText(u model.PoolUsage) string {
 	return string(b)
 }
 
+// circleText is the CircleCI project of a pool as it is stored.
+func circleText(c model.CircleCIPool) string {
+	if c == (model.CircleCIPool{}) {
+		return ""
+	}
+	b, _ := json.Marshal(c)
+	return string(b)
+}
+
 // AddPool stores a new pool and returns it with its id.
 func (t *Tx) AddPool(p model.Pool) (model.Pool, error) {
 	if p.CreatedAt == 0 {
 		p.CreatedAt = t.now()
 	}
 	res, err := t.q.Exec(`INSERT INTO pools(name, kind, account_id, repo, tier, position, enabled, after_sec, max, standard, large, budget_min,
-	  month, used_sec, fails, paused_until, pause_reason, created_at, budget_kind, budget_usd, usage, enterprise) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	  month, used_sec, fails, paused_until, pause_reason, created_at, budget_kind, budget_usd, usage, enterprise, run_limit_min, circleci)
+	  VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		p.Name, p.Kind, p.AccountID, p.Repo, p.Tier, p.Position, b2i(p.Enabled), p.AfterSec, p.Max, p.Standard, p.Large, p.BudgetMin,
-		p.Month, p.UsedSec, p.Fails, p.PausedUntil, p.PauseReason, p.CreatedAt, p.BudgetKind, p.BudgetUSD, usageText(p.Usage), p.Enterprise)
+		p.Month, p.UsedSec, p.Fails, p.PausedUntil, p.PauseReason, p.CreatedAt, p.BudgetKind, p.BudgetUSD, usageText(p.Usage), p.Enterprise,
+		p.RunLimitMin, circleText(p.CircleCI))
 	if err != nil {
 		return p, err
 	}
@@ -638,9 +655,11 @@ func (t *Tx) AddPool(p model.Pool) (model.Pool, error) {
 // SavePool stores a pool.
 func (t *Tx) SavePool(p model.Pool) error {
 	_, err := t.q.Exec(`UPDATE pools SET name=?, kind=?, account_id=?, repo=?, tier=?, position=?, enabled=?, after_sec=?, max=?, standard=?, large=?,
-	  budget_min=?, month=?, used_sec=?, fails=?, paused_until=?, pause_reason=?, budget_kind=?, budget_usd=?, usage=?, enterprise=? WHERE id=?`,
+	  budget_min=?, month=?, used_sec=?, fails=?, paused_until=?, pause_reason=?, budget_kind=?, budget_usd=?, usage=?, enterprise=?,
+	  run_limit_min=?, circleci=? WHERE id=?`,
 		p.Name, p.Kind, p.AccountID, p.Repo, p.Tier, p.Position, b2i(p.Enabled), p.AfterSec, p.Max, p.Standard, p.Large, p.BudgetMin,
-		p.Month, p.UsedSec, p.Fails, p.PausedUntil, p.PauseReason, p.BudgetKind, p.BudgetUSD, usageText(p.Usage), p.Enterprise, p.ID)
+		p.Month, p.UsedSec, p.Fails, p.PausedUntil, p.PauseReason, p.BudgetKind, p.BudgetUSD, usageText(p.Usage), p.Enterprise,
+		p.RunLimitMin, circleText(p.CircleCI), p.ID)
 	return err
 }
 

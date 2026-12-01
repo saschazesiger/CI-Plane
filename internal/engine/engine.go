@@ -152,6 +152,8 @@ type RunnerSpec struct {
 	RelayAccount int64
 	// GitHubHosted says that the machine must be one of GitHub's own.
 	GitHubHosted bool
+	// Pool is the id of the pool the runner starts on; 0 on a worker.
+	Pool int64
 }
 
 // Container is the runner container of one runner on a worker.
@@ -222,9 +224,12 @@ type Engine struct {
 	OnChange func()
 	// Logf, if set, receives diagnostics.
 	Logf func(format string, args ...any)
-	// Relay, if set, runs the runners of the pools (model.Pool). Set it
-	// before Run.
+	// Relay, if set, runs the runners of the pools (model.Pool) through
+	// the relay workflow on GitHub. Set it before Run.
 	Relay Hosts
+	// CircleCI, if set, runs the runners of the pools of kind
+	// model.PoolCircleCI through pipelines on CircleCI. Set it before Run.
+	CircleCI Hosts
 	// Billing, if set, reads what GitHub bills for the pools of
 	// GitHub-hosted runners. Set it before Run.
 	Billing Billing

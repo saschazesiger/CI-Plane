@@ -437,17 +437,87 @@ func Serves(runnerLabels, jobLabels []string) bool {
 	return true
 }
 
-// Pool kinds: who runs the machines of a pool. All of them run GitHub
-// Actions jobs, so a pool differs from another only in the machine labels of
-// its relay workflow; the kind is the preset the person started from.
+// Pool kinds: who runs the machines of a pool. The first three run GitHub
+// Actions jobs, so such a pool differs from another only in the machine
+// labels of its relay workflow; the kind is the preset the person started
+// from. CircleCI is a CI of its own: its runners start through a pipeline
+// of a CircleCI project (CircleCIPool) instead of the relay workflow.
 const (
 	PoolGitHub     = "github"     // GitHub-hosted runners, standard or larger
 	PoolBlacksmith = "blacksmith" // Blacksmith runners
 	PoolCustom     = "custom"     // any other provider with a runs-on label
+	PoolCircleCI   = "circleci"   // machines of CircleCI, by resource class
 )
 
 // ValidPoolKind reports whether k is one of the pool kinds.
-func ValidPoolKind(k string) bool { return k == PoolGitHub || k == PoolBlacksmith || k == PoolCustom }
+func ValidPoolKind(k string) bool {
+	return k == PoolGitHub || k == PoolBlacksmith || k == PoolCustom || k == PoolCircleCI
+}
+
+// CircleCIPool is where the runners of a CircleCI pool start: a pipeline of
+// a CircleCI project whose .circleci/config.yml is the one CI-Plane shows.
+// The pool's Standard and Large are resource classes of CircleCI's machine
+// executor, like large.
+type CircleCIPool struct {
+	// Project is the project's slug as CircleCI's API names it, like
+	// gh/acme/ci-plane-relay, or circleci/<organization id>/<project id>
+	// for a project connected through CircleCI's GitHub App.
+	Project string `json:"project"`
+	// DefinitionID is the pipeline definition that starts the runners,
+	// from the project's settings (Project Settings, Pipelines). Needed for
+	// projects whose slug starts with circleci/; empty: the project's
+	// default pipeline on its default branch.
+	DefinitionID string `json:"definitionId"`
+	// Branch is the branch with the config; empty: the default branch.
+	Branch string `json:"branch"`
+	// OrgID and ProjectID are CircleCI's ids of the project and its
+	// organisation, read with the token when the pool is saved: the OIDC
+	// tokens of its jobs name them.
+	OrgID     string `json:"orgId"`
+	ProjectID string `json:"projectId"`
+}
+
+// IsCircleCI reports whether the pool runs its runners on CircleCI.
+func (p Pool) IsCircleCI() bool { return p.Kind == PoolCircleCI }
+
+// Through names where the pool starts its runners, for messages: the relay
+// repository, or the CircleCI project.
+func (p Pool) Through() string {
+	if p.IsCircleCI() {
+		return "the CircleCI project " + p.CircleCI.Project
+	}
+	return p.Repo
+}
+
+// RunNoun is what runs one runner of the pool, for messages: a run of the
+// relay workflow, or a pipeline on CircleCI.
+func (p Pool) RunNoun() string {
+	if p.IsCircleCI() {
+		return "pipeline on CircleCI"
+	}
+	return "run of the relay workflow"
+}
+
+// Runs says where the person sees what happened to the runs of the pool.
+func (p Pool) Runs() string {
+	if p.IsCircleCI() {
+		return "The latest pipelines of the CircleCI project " + p.CircleCI.Project + " show what happened there"
+	}
+	return "The latest runs of " + RelayWorkflow + " in " + p.Repo + " show what happened there"
+}
+
+// DefaultRunLimitMin is how long a run of the relay workflow may take
+// (timeout-minutes): six hours, GitHub's own limit.
+const DefaultRunLimitMin = 360
+
+// RunLimit is how many minutes a runner may live on the pool before the
+// provider ends it: RunLimitMin, or six hours.
+func (p Pool) RunLimit() int {
+	if p.RunLimitMin <= 0 {
+		return DefaultRunLimitMin
+	}
+	return p.RunLimitMin
+}
 
 // Pool is a source of runners that CI-Plane does not run itself: machines of
 // GitHub or of another provider of GitHub Actions runners. CI-Plane starts a
@@ -483,6 +553,11 @@ type Pool struct {
 	// organisation belongs to, for BudgetGitHub: such an organisation has
 	// its budgets there. Empty: the budgets of the organisation itself.
 	Enterprise string `json:"enterprise"`
+	// RunLimitMin is how long the provider lets a run take, in minutes: on
+	// CircleCI, the longest job of the plan. 0: six hours.
+	RunLimitMin int `json:"runLimitMin"`
+	// CircleCI is where a pool of kind PoolCircleCI starts its runners.
+	CircleCI CircleCIPool `json:"circleci"`
 
 	// Kept by the engine.
 	Month       string `json:"month"`       // the month UsedSec belongs to, like 2026-11
