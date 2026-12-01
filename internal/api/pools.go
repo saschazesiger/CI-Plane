@@ -284,8 +284,8 @@ type poolReq struct {
 	BudgetUSD  *int    `json:"budgetUsd"`
 	// BudgetCredits is the credits of CircleCI a month, for a pool on
 	// CircleCI under the budget kind credits.
-	BudgetCredits *int `json:"budgetCredits"`
-	Enterprise *string `json:"enterprise"`
+	BudgetCredits *int    `json:"budgetCredits"`
+	Enterprise    *string `json:"enterprise"`
 	// UsageToken, if not empty, is a new token of a person that reads the
 	// billing of the personal account the pool's runs are billed to, or
 	// the budgets of the enterprise its organisation belongs to.
