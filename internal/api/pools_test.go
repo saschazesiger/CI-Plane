@@ -593,3 +593,40 @@ func TestCircleCIPools(t *testing.T) {
 		return nil
 	})
 }
+
+// A browser fills a saved token into the token field of another pool: the
+// token of one account is refused for another.
+func TestUsageTokenOfAnotherAccount(t *testing.T) {
+	r := newRig(t, false)
+	r.srv.d.Relay = &fakeRelay{}
+	box, err := secret.New(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.srv.d.Box = box
+	r.signIn()
+	if err := r.st.Tx(func(tx *store.Tx) error {
+		if err := tx.SaveRunnerAccount(model.Account{ID: 2, Slug: "ci-plane-runners-acme", Owner: "acme", OwnerType: "Organization", InstallationID: 6}); err != nil {
+			return err
+		}
+		if err := tx.SetRunnerRepos(2, []model.Repo{{ID: 7, FullName: "acme/relay", Private: true}}); err != nil {
+			return err
+		}
+		if err := tx.SaveRunnerAccount(model.Account{ID: 3, Slug: "ci-plane-runners-jo", Owner: "jo", OwnerType: "User", InstallationID: 8}); err != nil {
+			return err
+		}
+		return tx.SetRunnerRepos(3, []model.Repo{{ID: 9, FullName: "jo/relay", Private: true}})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const jos = "github_pat_0123456789abcdefghij_jo"
+	r.expect(r.local_("POST", "/api/pools", map[string]any{"name": "Jo", "kind": "github", "accountId": 3, "repo": "jo/relay", "standard": "ubuntu-latest",
+		"budgetKind": "free", "usageToken": jos}), 200)
+	bad := r.expect(r.local_("POST", "/api/pools", map[string]any{"name": "Acme", "kind": "github", "accountId": 2, "repo": "acme/relay", "standard": "ubuntu-latest",
+		"budgetKind": "github", "enterprise": "acme-ent", "usageToken": jos}), 400)
+	if !strings.Contains(bad.raw, "This is the token that reads the billing of jo") {
+		t.Fatalf("token of another account: %s", bad.raw)
+	}
+	// The same account may enter its token again.
+	r.expect(r.local_("PATCH", "/api/pools/1", map[string]any{"usageToken": jos}), 200)
+}

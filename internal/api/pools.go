@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"math"
@@ -564,6 +565,32 @@ func needsToken(a model.Account, p model.Pool) bool {
 	return !a.IsOrg() || p.Budget() == model.BudgetGitHub && p.Enterprise != ""
 }
 
+// usageTokenOf names the other account whose stored billing token is that
+// token, "" if none: a browser fills a saved password into any password
+// field, and the token of one account read with another's is no good.
+func (s *Server) usageTokenOf(tx *store.Tx, token string, accountID int64) (string, error) {
+	if s.d.Box == nil {
+		return "", nil
+	}
+	runners, err := tx.RunnerAccounts()
+	if err != nil {
+		return "", err
+	}
+	accs, err := tx.Accounts()
+	if err != nil {
+		return "", err
+	}
+	for _, a := range append(runners, accs...) {
+		if a.ID == accountID {
+			continue
+		}
+		if b, err := s.d.Box.Get(tx, UsageTokenName(a.ID)); err == nil && subtle.ConstantTimeCompare(b, []byte(token)) == 1 {
+			return a.Owner, nil
+		}
+	}
+	return "", nil
+}
+
 // minTokenLen and maxTokenLen bound what is taken as a token of GitHub.
 const minTokenLen, maxTokenLen = 20, 400
 
@@ -758,6 +785,16 @@ func (s *Server) storePool(w http.ResponseWriter, r *http.Request, id int64, req
 		}
 		if msg := s.checkUsageToken(tx, p, token); msg != "" && errs["usageToken"] == "" {
 			errs["usageToken"] = msg
+		}
+		if token != "" && errs["usageToken"] == "" {
+			other, err := s.usageTokenOf(tx, token, p.AccountID)
+			if err != nil {
+				return err
+			}
+			if other != "" {
+				errs["usageToken"] = fmt.Sprintf("This is the token that reads the billing of %s. Enter the one of this pool's account; "+
+					"if your browser filled it in, clear the field and leave it empty to keep the stored one.", other)
+			}
 		}
 		if len(errs) > 0 {
 			return errPoolFields

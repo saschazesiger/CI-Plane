@@ -572,7 +572,7 @@ function budgetFieldsHtml(v) {
       `<div class="ds-input-group"><span class="ds-input-group__prefix" aria-hidden="true">github.com/enterprises/</span><input class="ds-input" id="pool-enterprise" data-field="enterprise" autocomplete="off" spellcheck="false" maxlength="100" value="${esc(v.enterprise || '')}" aria-describedby="pool-enterprise-hint"></div>` +
       '<small class="ds-field__hint" id="pool-enterprise-hint">Only if the organisation belongs to an enterprise: the enterprise keeps the budgets then, and GitHub shows them to a person, not to the app. Empty: the budgets of the organisation itself.</small></div>' +
     '<div class="ds-field" id="pool-token-field" hidden><label class="ds-field__label" for="pool-token">Token to read the billing</label>' +
-      `<input class="ds-input" id="pool-token" data-field="usageToken" type="password" autocomplete="off" spellcheck="false" placeholder="${stored ? 'Stored; enter a new one to replace it' : 'github_pat_...'}" aria-describedby="pool-token-hint">` +
+      `<input class="ds-input" id="pool-token" data-field="usageToken" type="password" autocomplete="new-password" spellcheck="false" placeholder="${stored ? 'Stored; enter a new one to replace it' : 'github_pat_...'}" aria-describedby="pool-token-hint">` +
       '<small class="ds-field__hint" id="pool-token-hint"><span id="pool-token-hint-user">GitHub lets no app read the billing of a personal account. Create a fine-grained token of the account with the account permission ' +
       `<strong>Plan: Read-only</strong> and nothing else: <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">new token on GitHub${icon('external', 16)}</a>. ` +
       'CI-Plane keeps it encrypted. With a budget of minutes it is optional, and shows GitHub\'s numbers.</span>' +
@@ -698,7 +698,7 @@ function circleFieldsHtml(v) {
         `The branch with ${CIRCLE_FILE}. Empty: the default branch.`) +
       field('pool-plan', 'runLimitMin', 'CircleCI plan', `<select class="ds-input" id="pool-plan" data-field="runLimitMin" aria-describedby="pool-plan-hint">${options}</select>`,
         'The plan of the project\'s organisation decides how long a job may run there: CI-Plane sends longer jobs elsewhere.') +
-      field('pool-circle-token', 'circleToken', 'API token of CircleCI', `<input class="ds-input" id="pool-circle-token" data-field="circleToken" type="password" autocomplete="off" spellcheck="false" placeholder="${stored ? 'Stored; enter a new one to replace it' : 'CCIPAT_...'}" aria-describedby="pool-circle-token-hint">`,
+      field('pool-circle-token', 'circleToken', 'API token of CircleCI', `<input class="ds-input" id="pool-circle-token" data-field="circleToken" type="password" autocomplete="new-password" spellcheck="false" placeholder="${stored ? 'Stored; enter a new one to replace it' : 'CCIPAT_...'}" aria-describedby="pool-circle-token-hint">`,
         `A personal API token from User Settings, Personal API Tokens: <a href="https://app.circleci.com/settings/user/tokens" target="_blank" rel="noopener">new token on CircleCI${icon('external', 16)}</a>. CI-Plane keeps it encrypted and starts the pipelines with it.`) +
     '</div>';
 }
