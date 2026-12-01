@@ -48,7 +48,8 @@ type fake struct {
 	source    string // the config every pipeline ran
 	setup     string // the setup config before it, if any
 	envVars   []string
-	failWith  int // status the next trigger answers with
+	failWith  int  // status the next trigger answers with
+	unknown   bool // CircleCI does not know the pipelines yet
 	n         int
 }
 
@@ -117,7 +118,7 @@ func (f *fake) serve(w http.ResponseWriter, r *http.Request) {
 		reply(201, map[string]any{"id": id, "number": f.n, "state": "created", "created_at": time.Now().UTC().Format(time.RFC3339)})
 	case r.Method == "GET" && strings.HasPrefix(p, "/pipeline/") && strings.HasSuffix(p, "/workflow"):
 		id := strings.TrimSuffix(strings.TrimPrefix(p, "/pipeline/"), "/workflow")
-		if !strings.HasPrefix(id, "aaaaaaaa-") {
+		if !strings.HasPrefix(id, "aaaaaaaa-") || f.unknown {
 			reply(404, map[string]string{"message": "Pipeline not found"})
 			return
 		}
@@ -272,10 +273,23 @@ func TestStartCollectAndEnd(t *testing.T) {
 		}
 		return nil
 	})
-	// Just triggered, no workflow yet: running.
+	// Just triggered, no workflow yet: running; CircleCI does not even
+	// know the pipeline for a moment.
 	if c, ok := e.list()[name]; !ok || !c.Running {
 		t.Fatalf("list: %+v", e.list())
 	}
+	e.fake.mu.Lock()
+	e.fake.unknown = true
+	e.fake.mu.Unlock()
+	if c, ok := e.list()[name]; !ok || !c.Running {
+		t.Fatalf("list of an unknown young pipeline: %+v", e.list())
+	}
+	if err := e.s.Remove(ctx, model.Worker{}, name); !errors.Is(err, engine.ErrPassing) {
+		t.Fatalf("remove of an unknown young pipeline: %v", err)
+	}
+	e.fake.mu.Lock()
+	e.fake.unknown = false
+	e.fake.mu.Unlock()
 
 	e.s.Script = func(spec engine.RunnerSpec) string {
 		return "start " + spec.Name + " " + spec.Image + " " + spec.DindImage

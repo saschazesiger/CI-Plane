@@ -252,6 +252,10 @@ func (s *Service) Start(ctx context.Context, _ model.Worker, spec engine.RunnerS
 func (s *Service) stop(ctx context.Context, p pending, token string, wait bool) error {
 	wfs, err := s.workflows(ctx, token, p.PipelineID)
 	switch {
+	case statusOf(err) == http.StatusNotFound && wait && s.now().Sub(time.UnixMilli(p.At)) < recent:
+		// CircleCI does not know a pipeline for a moment after it was
+		// triggered: it cannot be cancelled yet.
+		return passingErr{errors.New("the pipeline of the runner does not show on CircleCI yet")}
 	case statusOf(err) == http.StatusNotFound:
 		return nil // the pipeline is gone
 	case err != nil:
@@ -352,6 +356,11 @@ func (s *Service) List(ctx context.Context, _ model.Worker) ([]engine.Container,
 func (s *Service) state(ctx context.Context, token string, p pending, young bool) (running bool, exit int) {
 	wfs, err := s.workflows(ctx, token, p.PipelineID)
 	if statusOf(err) == http.StatusNotFound {
+		// CircleCI does not know a pipeline for a moment after it was
+		// triggered.
+		if young {
+			return true, 0
+		}
 		return false, 1
 	}
 	if err != nil {
