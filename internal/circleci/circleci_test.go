@@ -48,7 +48,7 @@ type fake struct {
 	source    string // the config every pipeline ran
 	setup     string // the setup config before it, if any
 	envVars   []string
-	failWith  int    // status the next trigger answers with
+	failWith  int // status the next trigger answers with
 	n         int
 }
 
