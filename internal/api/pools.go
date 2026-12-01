@@ -616,8 +616,8 @@ const minTokenLen, maxTokenLen = 20, 400
 // enterprise; "" if nothing is.
 func (s *Server) checkUsageToken(tx *store.Tx, p model.Pool, token string) string {
 	a, known := poolAccount(tx, p.AccountID)
-	if !known || !needsToken(a, p) {
-		return "" // the app reads the billing of an organisation
+	if !known || !needsToken(a, p) || p.IsCircleCI() {
+		return "" // the app reads the billing of an organisation; CircleCI counts its own
 	}
 	owner, _, _ := strings.Cut(p.Repo, "/")
 	switch {
@@ -862,7 +862,7 @@ func (s *Server) storePool(w http.ResponseWriter, r *http.Request, id int64, req
 		if len(errs) > 0 {
 			return errPoolFields
 		}
-		if a, ok := poolAccount(tx, p.AccountID); !ok || !needsToken(a, p) {
+		if a, ok := poolAccount(tx, p.AccountID); !ok || !needsToken(a, p) || p.IsCircleCI() {
 			token = ""
 		}
 		if p.Budget() != model.BudgetGitHub {

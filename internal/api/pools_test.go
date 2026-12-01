@@ -665,6 +665,12 @@ func TestPoolByRepositoryOnly(t *testing.T) {
 		if err := tx.SaveRunnerAccount(model.Account{ID: 2, Slug: "ci-plane-runners-acme", Owner: "acme", OwnerType: "Organization", InstallationID: 6}); err != nil {
 			return err
 		}
+		if err := tx.SaveRunnerAccount(model.Account{ID: 3, Slug: "ci-plane-runners-jo", Owner: "jo", OwnerType: "User", InstallationID: 8}); err != nil {
+			return err
+		}
+		if err := tx.SetRunnerRepos(3, []model.Repo{{ID: 9, FullName: "jo/circle", Private: true}}); err != nil {
+			return err
+		}
 		return tx.SetRunnerRepos(2, []model.Repo{{ID: 7, FullName: "acme/relay", Private: true}, {ID: 8, FullName: "acme/circle", Private: true}})
 	}); err != nil {
 		t.Fatal(err)
@@ -695,6 +701,11 @@ func TestPoolByRepositoryOnly(t *testing.T) {
 	if a := list.body["circleciAccount"].(map[string]any); a["connected"] != true || a["login"] != "mia" {
 		t.Fatalf("account: %v", a)
 	}
+
+	// A personal account needs no token of GitHub for a pool on CircleCI,
+	// whose budget is CircleCI's.
+	jo := r.expect(r.local_("POST", "/api/pools", map[string]any{"kind": "circleci", "accountId": 3, "repo": "jo/circle"}), 200).body["pool"].(map[string]any)
+	r.expect(r.local_("DELETE", fmt.Sprintf("/api/pools/%v", jo["id"]), nil), 200)
 
 	// A second one needs no token, and gets a name of its own.
 	cc2 := r.expect(r.local_("POST", "/api/pools", map[string]any{"kind": "circleci", "accountId": 2, "repo": "acme/circle"}), 200).body["pool"].(map[string]any)
