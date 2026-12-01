@@ -11,7 +11,7 @@ import * as api from './api.js';
 import { ctx } from './main.js';
 import { ps, poolRowHtml, openPool, refreshPoolSheet, poolSheetAction, setPoolEnabled, openPoolDialog } from './pools.js';
 import {
-  $, $$, M, esc, icon, head, ago, day, clock, span, gb, cpus, plural, chip, workerChip, meter, share, empty,
+  $, $$, M, esc, icon, head, ago, day, clock, span, gb, cpus, plural, chip, workerChip, meter, meterBlock, share, empty,
   switchHtml, busyButton, taskSteps, alertHtml, toast, toastError, setError, showFieldErrors, clearErrors,
   priorityName, priorityOptions, PRIORITY_HINT,
 } from './ui.js';
@@ -45,7 +45,7 @@ function liveText(w) {
 
 function metersHtml(w) {
   const t = liveText(w);
-  const one = (label, value, text) => `<span class="cp-meter"><span class="ds-meta">${label} ${esc(text)}</span>${meter(value, `${label} of ${w.name}`, text)}</span>`;
+  const one = (label, value, text) => meterBlock(label, text, meter(value, `${label} of ${w.name}`, text));
   return `<span class="cp-meters">${one('CPU', t.cpu, t.cpuText)}${one('Memory', t.mem, t.memText)}${one('Disk', t.disk, t.diskText)}</span>`;
 }
 

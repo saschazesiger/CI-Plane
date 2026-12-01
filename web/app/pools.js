@@ -10,7 +10,7 @@
 import * as api from './api.js';
 import { ctx } from './main.js';
 import {
-  $, $$, M, esc, icon, head, ago, day, span, plural, chip, meter, share, empty,
+  $, $$, M, esc, icon, head, ago, day, span, plural, chip, meter, meterBlock, share, empty,
   switchHtml, busyButton, alertHtml, toast, toastError, setError, showFieldErrors, clearErrors,
 } from './ui.js';
 
@@ -119,33 +119,33 @@ function budgetMeterHtml(p) {
   const kind = budgetKind(p);
   if (kind === 'dollars') {
     const text = `${usd(p.spentUsd)} of ${usd(p.budgetUsd)}`;
-    return `<span class="ds-meta">Cost ${esc(text)}</span>${meter(share(p.spentUsd, p.budgetUsd), `Cost of ${p.name} this month`, text)}`;
+    return meterBlock('Cost', text, meter(share(p.spentUsd, p.budgetUsd), `Cost of ${p.name} this month`, text));
   }
   if (p.limitMin > 0) {
     const text = `${num(p.includedUsedMin)} of ${num(p.limitMin)}`;
-    return `<span class="ds-meta">Included ${esc(text)}</span>${meter(share(p.includedUsedMin, p.limitMin), `Included minutes of the plan this month`, `${text} minutes`)}`;
+    return meterBlock('Included', text, meter(share(p.includedUsedMin, p.limitMin), `Included minutes of the plan this month`, `${text} minutes`));
   }
   const b = kind === 'github' ? tightest(p) : null;
   if (b) {
     const text = `${usd(b.consumedUsd)} of ${usd(b.amountUsd)}`;
-    return `<span class="ds-meta">Budget ${esc(text)}</span>${meter(b.amountUsd ? share(b.consumedUsd, b.amountUsd) : 1, `Budget on GitHub of ${b.entity}`, text)}`;
+    return meterBlock('Budget', text, meter(b.amountUsd ? share(b.consumedUsd, b.amountUsd) : 1, `Budget on GitHub of ${b.entity}`, text));
   }
   if (kind === 'credits') {
     const text = `${num(p.credits)} of ${num(p.budgetCredits)}`;
-    return `<span class="ds-meta">Credits ${esc(text)}</span>${meter(share(p.credits, p.budgetCredits), `CircleCI credits of ${p.name} this month`, `${text} credits`)}`;
+    return meterBlock('Credits', text, meter(share(p.credits, p.budgetCredits), `CircleCI credits of ${p.name} this month`, `${text} credits`));
   }
   if (kind === 'minutes' && p.budgetMin) {
     const text = `${p.usedMin} of ${p.budgetMin}`;
-    return `<span class="ds-meta">Minutes ${esc(text)}</span>${meter(share(p.usedMin, p.budgetMin), `Runner minutes of ${p.name} this month`, `${text} minutes`)}`;
+    return meterBlock('Minutes', text, meter(share(p.usedMin, p.budgetMin), `Runner minutes of ${p.name} this month`, `${text} minutes`));
   }
-  return `<span class="ds-meta">Minutes ${p.usedMin}${kind === 'free' ? ', included only' : ''}</span>`;
+  return meterBlock('Minutes', `${num(p.usedMin)}${kind === 'free' ? ', included only' : ''}`);
 }
 
 function poolMetersHtml(p) {
   const runners = `${p.active} of ${p.max}`;
   return '<span class="cp-meters">' +
-    `<span class="cp-meter"><span class="ds-meta">Runners ${esc(runners)}</span>${plainMeter(share(p.active, p.max), `Runners of ${p.name} now`, runners)}</span>` +
-    `<span class="cp-meter">${budgetMeterHtml(p)}</span>` +
+    meterBlock('Runners', runners, plainMeter(share(p.active, p.max), `Runners of ${p.name} now`, runners)) +
+    budgetMeterHtml(p) +
     '<span class="cp-meter"></span></span>';
 }
 

@@ -272,6 +272,11 @@ export function workerChip(worker) {
 /** A share 0..1 for a meter, clamped. */
 export const share = (part, whole) => (whole > 0 ? Math.max(0, Math.min(1, part / whole)) : 0);
 
+/** A meter in a row: a small label, the figure on one line under it, then the bar. */
+export function meterBlock(label, text, bar = '') {
+  return `<span class="cp-meter"><span class="cp-meter__label">${esc(label)}</span><span class="cp-meter__value">${esc(text)}</span>${bar}</span>`;
+}
+
 /** A meter with its tone: warning from 85 %, error from 95 %. */
 export function meter(value, label, text) {
   const tone = value >= 0.95 ? ' ds-tone-error' : value >= 0.85 ? ' ds-tone-warning' : '';
