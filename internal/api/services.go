@@ -114,6 +114,11 @@ type Relay interface {
 	Check(ctx context.Context, accountID int64, repo string) RelayCheck
 	// Workflow is the relay workflow to add to the repository of a pool.
 	Workflow() string
+	// WriteFile writes a file of CI-Plane's (what names it in the commit)
+	// into the default branch of a private repository, through the app of
+	// accountID; replace says whether a different file there may be
+	// replaced. Its error says what to do.
+	WriteFile(ctx context.Context, accountID int64, repo, path, content, what string, replace func(old string) bool) error
 }
 
 // CircleCI runs the runners of the pools of kind model.PoolCircleCI on
@@ -129,7 +134,21 @@ type CircleCI interface {
 	Lookup(ctx context.Context, project model.CircleCIPool, token string) (model.CircleCIPool, error)
 	// Config is the .circleci/config.yml to add to the project of a pool.
 	Config() string
+	// Me checks a token and returns the login it belongs to; its error
+	// says what to do.
+	Me(ctx context.Context, token string) (string, error)
+	// Setup sets up a repository of GitHub (owner/name) as a project on
+	// CircleCI, if it is not one yet, and returns it with its ids. Its
+	// error says what to do.
+	Setup(ctx context.Context, repo, token string) (model.CircleCIPool, error)
 }
+
+// CircleCIAccountName is the name of the secret that holds the API token of
+// CircleCI that the pools on CircleCI use unless they have one of their own.
+const CircleCIAccountName = "circleci:account:token"
+
+// CircleCIAccountKey is the key of the login that token belongs to.
+const CircleCIAccountKey = "circleci.account"
 
 // FieldError is an error that belongs to one field of a form, by its JSON
 // name.

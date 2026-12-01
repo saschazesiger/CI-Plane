@@ -170,6 +170,8 @@ func (s *Server) routes() {
 	app.HandleFunc("DELETE /api/pools/{id}", s.removePool)
 	app.HandleFunc("POST /api/pools/{id}/check", s.checkPool)
 	app.HandleFunc("POST /api/pools/{id}/resume", s.resumePool)
+	app.HandleFunc("PUT /api/circleci", s.connectCircle)
+	app.HandleFunc("DELETE /api/circleci", s.disconnectCircle)
 	app.HandleFunc("GET /api/jobs", s.listJobs)
 	app.HandleFunc("GET /api/jobs/{id}", s.getJob)
 

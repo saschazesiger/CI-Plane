@@ -421,7 +421,7 @@ func (r *Relay) stopAnywhere(ctx context.Context, name string) error {
 	seen := map[string]bool{}
 	for _, p := range pools {
 		key := strconv.FormatInt(p.AccountID, 10) + "/" + strings.ToLower(p.Repo)
-		if p.Repo == "" || seen[key] {
+		if p.Repo == "" || p.IsCircleCI() || seen[key] {
 			continue
 		}
 		seen[key] = true
@@ -723,9 +723,21 @@ func letAdd(rr relayRepo) string {
 // on its default branch, when the app that starts its runs may: an app of a
 // runner account created now may write contents and workflows, and is
 // installed on the relay repository only. A file that is there already is
-// replaced only if it is not CI-Plane's. It reports whether CI-Plane added
-// or replaced it; false without an error when the app may not.
+// replaced if it is not CI-Plane's. It reports whether CI-Plane added or
+// replaced it; false without an error when the app may not.
 func (r *Relay) installWorkflow(ctx context.Context, rr relayRepo) (bool, error) {
+	return r.writeFile(ctx, rr, ".github/workflows/"+model.RelayWorkflow, RelayWorkflowYAML, "CI-Plane's relay workflow", func(string) bool { return true })
+}
+
+// errMayNotWrite is an app that may not write files into a repository.
+var errMayNotWrite = errors.New("the app may not write files")
+
+// writeFile writes a file of CI-Plane's into the repository of a pool, on
+// its default branch, when the app may. A different file at the path is
+// replaced only if replace says so; otherwise writeFile fails. It reports
+// whether it wrote the file; false without an error when the file is as
+// it should be, or the app may not write it.
+func (r *Relay) writeFile(ctx context.Context, rr relayRepo, path, content, what string, replace func(old string) bool) (bool, error) {
 	p, err := repoPath(rr.FullName)
 	if err != nil {
 		return false, err
@@ -739,39 +751,69 @@ func (r *Relay) installWorkflow(ctx context.Context, rr relayRepo) (bool, error)
 	if inst.Permissions["contents"] != "write" || inst.Permissions["workflows"] != "write" {
 		return false, nil
 	}
-	path := p + "/contents/.github/workflows/" + url.PathEscape(model.RelayWorkflow)
+	segs := strings.Split(path, "/")
+	for i := range segs {
+		segs[i] = url.PathEscape(segs[i])
+	}
+	api := p + "/contents/" + strings.Join(segs, "/")
 	var cur struct {
 		SHA     string `json:"sha"`
 		Content string `json:"content"`
 	}
-	_, err = r.s.getJSON(ctx, call{method: http.MethodGet, path: path, auth: authInstallation, account: rr.AccountID}, &cur)
+	_, err = r.s.getJSON(ctx, call{method: http.MethodGet, path: api, auth: authInstallation, account: rr.AccountID}, &cur)
 	switch {
 	case statusOf(err) == http.StatusNotFound:
 		cur.SHA = "" // not there, or the repository is empty
 	case err != nil:
-		return false, passing(fmt.Errorf("GitHub could not say whether the relay workflow is in %s: %w", rr.FullName, err))
+		return false, passing(fmt.Errorf("GitHub could not say whether %s is in %s: %w", path, rr.FullName, err))
 	default:
 		have, _ := base64.StdEncoding.DecodeString(strings.ReplaceAll(cur.Content, "\n", ""))
-		if string(have) == RelayWorkflowYAML {
+		if string(have) == content {
 			return false, nil
+		}
+		if !replace(string(have)) {
+			return false, fmt.Errorf("%s has a %s of its own that is not CI-Plane's; use a repository of its own for CI-Plane", rr.FullName, path)
 		}
 	}
 	// Without a branch: the default branch, also in an empty repository.
-	body := map[string]any{
-		"message": "Add CI-Plane's relay workflow",
-		"content": base64.StdEncoding.EncodeToString([]byte(RelayWorkflowYAML)),
-	}
+	body := map[string]any{"message": "Add " + what, "content": base64.StdEncoding.EncodeToString([]byte(content))}
 	if cur.SHA != "" {
-		body["message"], body["sha"] = "Update CI-Plane's relay workflow", cur.SHA
+		body["message"], body["sha"] = "Update "+what, cur.SHA
 	}
-	if _, err := r.s.do(ctx, call{method: http.MethodPut, path: path, auth: authInstallation, account: rr.AccountID, body: body}); err != nil {
-		return false, passing(fmt.Errorf("CI-Plane could not add the relay workflow to %s: %w", rr.FullName, err))
+	if _, err := r.s.do(ctx, call{method: http.MethodPut, path: api, auth: authInstallation, account: rr.AccountID, body: body}); err != nil {
+		return false, passing(fmt.Errorf("CI-Plane could not add %s to %s: %w", path, rr.FullName, err))
 	}
 	r.mu.Lock()
 	delete(r.branches, rr.FullName) // an empty repository has its first branch now
 	r.mu.Unlock()
-	r.s.logf("relay: added the relay workflow to %s", rr.FullName)
+	r.s.logf("relay: added %s to %s", path, rr.FullName)
 	return true, nil
+}
+
+// WriteFile implements api.Relay: it writes a file of CI-Plane's into a
+// private repository through the app of accountID, which must be allowed
+// to; replace says whether a different file there may be replaced.
+func (r *Relay) WriteFile(ctx context.Context, accountID int64, repo, path, content, what string, replace func(old string) bool) error {
+	rr, err := r.repo(accountID, repo)
+	if err != nil {
+		return err
+	}
+	if _, err := r.writeFile(ctx, rr, path, content, what, replace); err != nil {
+		return err
+	}
+	// Written, or as it should be already: unless the app may not.
+	var inst struct {
+		Permissions map[string]string `json:"permissions"`
+	}
+	p, _ := repoPath(rr.FullName)
+	if _, err := r.s.getJSON(ctx, call{method: http.MethodGet, path: p + "/installation", auth: authApp, account: rr.AccountID}, &inst); err != nil {
+		return passing(err)
+	}
+	if inst.Permissions["contents"] != "write" || inst.Permissions["workflows"] != "write" {
+		return fmt.Errorf("%w: give the GitHub App of %s \"Contents\" and \"Workflows\" (Read and write) at %s and accept them on its installation, so that CI-Plane can add %s to %s",
+			errMayNotWrite, rr.account.Owner, appPermissionsURL(rr.account), path, rr.FullName)
+	}
+	return nil
 }
 
 // appPermissionsURL is the page where the permissions of an app are edited.

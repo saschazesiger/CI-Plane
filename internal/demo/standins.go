@@ -360,6 +360,11 @@ func (*Relay) Check(context.Context, int64, string) api.RelayCheck {
 // Workflow implements api.Relay.
 func (*Relay) Workflow() string { return github.RelayWorkflowYAML }
 
+// WriteFile implements api.Relay: the demo has no repositories to write to.
+func (*Relay) WriteFile(context.Context, int64, string, string, string, string, func(string) bool) error {
+	return nil
+}
+
 // CircleCI stands in for CircleCI: the simulated world runs the runners of
 // pools on CircleCI too, and every project and token is taken as it is.
 type CircleCI struct{}
@@ -386,6 +391,14 @@ func (*CircleCI) Lookup(_ context.Context, c model.CircleCIPool, _ string) (mode
 
 // Config implements api.CircleCI.
 func (*CircleCI) Config() string { return circleci.ConfigYAML }
+
+// Me implements api.CircleCI: every token is the visitor's.
+func (*CircleCI) Me(context.Context, string) (string, error) { return "mia-dev", nil }
+
+// Setup implements api.CircleCI: every repository is a project at once.
+func (c *CircleCI) Setup(ctx context.Context, repo, token string) (model.CircleCIPool, error) {
+	return c.Lookup(ctx, model.CircleCIPool{Project: "gh/" + repo}, token)
+}
 
 // poolHosts runs the runners of pools in the simulated world. A pool the
 // visitor adds is there at once: nothing has to be reached.

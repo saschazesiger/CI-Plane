@@ -134,11 +134,15 @@ func (s *Service) token(poolID int64) (string, error) {
 	var tok []byte
 	err := s.st.View(func(tx *store.Tx) error {
 		var err error
-		tok, err = s.box.Get(tx, api.CircleCITokenName(poolID))
+		if tok, err = s.box.Get(tx, api.CircleCITokenName(poolID)); err == nil && len(tok) > 0 {
+			return nil
+		}
+		// The token of the connected CircleCI account.
+		tok, err = s.box.Get(tx, api.CircleCIAccountName)
 		return err
 	})
 	if err != nil || len(tok) == 0 {
-		return "", errors.New("the pool has no CircleCI token; enter one on the Pools page")
+		return "", errors.New("CircleCI is not connected: enter an API token of CircleCI on the Pools page")
 	}
 	return string(tok), nil
 }
@@ -446,6 +450,61 @@ func (s *Service) Lookup(ctx context.Context, c model.CircleCIPool, token string
 	return c, nil
 }
 
+// Me implements api.CircleCI.
+func (s *Service) Me(ctx context.Context, token string) (string, error) {
+	var me struct {
+		Login string `json:"login"`
+	}
+	if _, err := s.call(ctx, token, http.MethodGet, "/me", nil, &me); err != nil {
+		if st := statusOf(err); st == http.StatusUnauthorized || st == http.StatusForbidden || st == http.StatusNotFound {
+			return "", api.FieldError{Field: "circleToken", Message: "CircleCI does not accept this token. Create a personal API token under User Settings, Personal API Tokens on CircleCI, and enter it here"}
+		}
+		return "", fmt.Errorf("CircleCI could not be asked about the token: %w", err)
+	}
+	return me.Login, nil
+}
+
+// Setup implements api.CircleCI: it follows the repository on CircleCI,
+// which sets it up as a project the first time, and reads its ids. CircleCI
+// sets up only repositories of organisations connected through GitHub
+// OAuth this way; one connected through CircleCI's GitHub App needs a click
+// on CircleCI first.
+func (s *Service) Setup(ctx context.Context, repo, token string) (model.CircleCIPool, error) {
+	c := model.CircleCIPool{Project: "gh/" + repo}
+	path, err := projectPath(c.Project)
+	if err != nil {
+		return c, err
+	}
+	v1 := strings.TrimSuffix(strings.TrimRight(s.APIURL, "/"), "/v2") + "/v1.1"
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, v1+"/project/github/"+strings.TrimPrefix(path, "/project/gh/")+"/follow", nil)
+	if err != nil {
+		return c, err
+	}
+	req.Header.Set("Circle-Token", token)
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "CI-Plane")
+	resp, err := s.HTTP.Do(req)
+	if err != nil {
+		return c, fmt.Errorf("CircleCI could not be reached: %w", err)
+	}
+	var out struct {
+		Following bool   `json:"following"`
+		Message   string `json:"message"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	resp.Body.Close()
+	switch {
+	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
+		return c, api.FieldError{Field: "circleToken", Message: "CircleCI does not accept the token. Enter a new personal API token of CircleCI"}
+	case resp.StatusCode >= 300 || !out.Following:
+		return c, api.FieldError{Field: "repo", Message: fmt.Sprintf("CircleCI did not set up %s as a project (status %d%s). Set it up on CircleCI under Projects, Set Up Project, then try again",
+			repo, resp.StatusCode, strings.TrimRight(": "+out.Message, ": "))}
+	}
+	return s.Lookup(ctx, c, token)
+}
+
 // Check implements api.CircleCI: it says what keeps a pool from working.
 func (s *Service) Check(ctx context.Context, pool model.Pool) api.RelayCheck {
 	out := api.RelayCheck{Problems: []string{}}
@@ -454,7 +513,7 @@ func (s *Service) Check(ctx context.Context, pool model.Pool) api.RelayCheck {
 	}
 	token, err := s.token(pool.ID)
 	if err != nil {
-		out.Problems = append(out.Problems, "The pool has no CircleCI token. Enter a personal API token of CircleCI in the pool.")
+		out.Problems = append(out.Problems, "CircleCI is not connected. Enter a personal API token of CircleCI on the Pools page.")
 		return out
 	}
 	c, err := s.Lookup(ctx, pool.CircleCI, token)

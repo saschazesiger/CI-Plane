@@ -208,6 +208,9 @@ type relayFunc http.HandlerFunc
 func (f relayFunc) ServeHTTP(w http.ResponseWriter, r *http.Request) { f(w, r) }
 func (relayFunc) Check(context.Context, int64, string) RelayCheck    { return RelayCheck{} }
 func (relayFunc) Workflow() string                                   { return "" }
+func (relayFunc) WriteFile(context.Context, int64, string, string, string, string, func(string) bool) error {
+	return nil
+}
 
 // seedTunnel shows a tunnel that is set up, as after the server's setup.
 func (r *rig) seedTunnel(host string) {

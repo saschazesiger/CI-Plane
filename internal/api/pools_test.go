@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -15,9 +16,11 @@ import (
 )
 
 type fakeRelay struct {
-	hits  int
-	check RelayCheck
-	asked string
+	written  []string
+	writeErr error
+	hits     int
+	check    RelayCheck
+	asked    string
 }
 
 func (f *fakeRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -29,6 +32,10 @@ func (f *fakeRelay) Check(_ context.Context, _ int64, repo string) RelayCheck {
 	return f.check
 }
 func (f *fakeRelay) Workflow() string { return "name: CI-Plane relay\n" }
+func (f *fakeRelay) WriteFile(_ context.Context, accountID int64, repo, path, content, _ string, _ func(string) bool) error {
+	f.written = append(f.written, fmt.Sprintf("%d %s %s", accountID, repo, path))
+	return f.writeErr
+}
 
 func TestRelayPathPassesTheTunnelWithoutAccess(t *testing.T) {
 	r := newRig(t, false)
@@ -438,6 +445,7 @@ func TestPoolFollowsTheBudgetsOfAnEnterprise(t *testing.T) {
 
 // fakeCircle stands in for CircleCI.
 type fakeCircle struct {
+	setups  []string
 	lookups int
 	checked string
 }
@@ -459,6 +467,16 @@ func (f *fakeCircle) Lookup(_ context.Context, c model.CircleCIPool, token strin
 	return c, nil
 }
 func (f *fakeCircle) Config() string { return "version: 2.1\n" }
+func (f *fakeCircle) Me(_ context.Context, token string) (string, error) {
+	if token != "CCIPAT_good_0123456789abcdef" {
+		return "", FieldError{Field: "circleToken", Message: "CircleCI does not accept this token"}
+	}
+	return "mia", nil
+}
+func (f *fakeCircle) Setup(ctx context.Context, repo, token string) (model.CircleCIPool, error) {
+	f.setups = append(f.setups, repo)
+	return f.Lookup(ctx, model.CircleCIPool{Project: "gh/" + repo}, token)
+}
 
 func TestCircleCIPools(t *testing.T) {
 	r := newRig(t, false)
@@ -518,9 +536,8 @@ func TestCircleCIPools(t *testing.T) {
 		t.Fatalf("credits on GitHub: %s", bad.raw)
 	}
 
-	// A resource class may be called like a size of CI-Plane's runners; a
-	// repository and an account do not belong to a pool on CircleCI.
-	added := r.expect(r.local_("POST", "/api/pools", pool(map[string]any{"circleToken": good, "repo": "acme/relay", "accountId": 1,
+	// A resource class may be called like a size of CI-Plane's runners.
+	added := r.expect(r.local_("POST", "/api/pools", pool(map[string]any{"circleToken": good,
 		"budgetKind": "credits", "budgetCredits": 30000})), 200)
 	if strings.Contains(added.raw, good) {
 		t.Fatal("the token came back")
@@ -533,8 +550,9 @@ func TestCircleCIPools(t *testing.T) {
 		t.Fatalf("added: %s", added.raw)
 	}
 	id := int64(p["id"].(float64))
+	// The token entered is the CircleCI account's, for every pool.
 	_ = r.st.View(func(tx *store.Tx) error {
-		b, err := box.Get(tx, CircleCITokenName(id))
+		b, err := box.Get(tx, CircleCIAccountName)
 		if err != nil || string(b) != good {
 			t.Errorf("stored token: %q %v", b, err)
 		}
@@ -629,4 +647,75 @@ func TestUsageTokenOfAnotherAccount(t *testing.T) {
 	}
 	// The same account may enter its token again.
 	r.expect(r.local_("PATCH", "/api/pools/1", map[string]any{"usageToken": jos}), 200)
+}
+
+// A pool needs nothing but its kind and its repository: CI-Plane fills in the
+// rest, commits CircleCI's config and sets the project up.
+func TestPoolByRepositoryOnly(t *testing.T) {
+	r := newRig(t, false)
+	relay, circle := &fakeRelay{}, &fakeCircle{}
+	r.srv.d.Relay, r.srv.d.CircleCI = relay, circle
+	box, err := secret.New(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.srv.d.Box = box
+	r.signIn()
+	if err := r.st.Tx(func(tx *store.Tx) error {
+		if err := tx.SaveRunnerAccount(model.Account{ID: 2, Slug: "ci-plane-runners-acme", Owner: "acme", OwnerType: "Organization", InstallationID: 6}); err != nil {
+			return err
+		}
+		return tx.SetRunnerRepos(2, []model.Repo{{ID: 7, FullName: "acme/relay", Private: true}, {ID: 8, FullName: "acme/circle", Private: true}})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const good = "CCIPAT_good_0123456789abcdef"
+
+	gh := r.expect(r.local_("POST", "/api/pools", map[string]any{"kind": "github", "accountId": 2, "repo": "acme/relay"}), 200).body["pool"].(map[string]any)
+	if gh["name"] != "GitHub (acme)" || gh["standard"] != "ubuntu-latest" || gh["budgetKind"] != "free" || gh["tier"] != 9.0 || gh["max"] != 5.0 {
+		t.Fatalf("GitHub pool: %v", gh)
+	}
+
+	// CircleCI without a token says so; with one, the config goes into the
+	// repository and the project is set up.
+	bad := r.expect(r.local_("POST", "/api/pools", map[string]any{"kind": "circleci", "accountId": 2, "repo": "acme/circle"}), 400)
+	if !strings.Contains(bad.raw, "circleToken") || len(relay.written) != 0 {
+		t.Fatalf("without a token: %s %v", bad.raw, relay.written)
+	}
+	cc := r.expect(r.local_("POST", "/api/pools", map[string]any{"kind": "circleci", "accountId": 2, "repo": "acme/circle", "circleToken": good}), 200).body["pool"].(map[string]any)
+	c := cc["circleci"].(map[string]any)
+	if cc["name"] != "CircleCI (acme)" || cc["repo"] != "acme/circle" || cc["accountId"] != 2.0 || c["project"] != "gh/acme/circle" || c["projectId"] == "" ||
+		cc["budgetKind"] != "credits" || cc["budgetCredits"] != 30000.0 || cc["runLimitMin"] != 60.0 || cc["standard"] != "large" {
+		t.Fatalf("CircleCI pool: %v", cc)
+	}
+	if fmt.Sprint(relay.written) != "[2 acme/circle .circleci/config.yml]" || fmt.Sprint(circle.setups) != "[acme/circle]" {
+		t.Fatalf("written %v, set up %v", relay.written, circle.setups)
+	}
+	list := r.expect(r.local_("GET", "/api/pools", nil), 200)
+	if a := list.body["circleciAccount"].(map[string]any); a["connected"] != true || a["login"] != "mia" {
+		t.Fatalf("account: %v", a)
+	}
+
+	// A second one needs no token, and gets a name of its own.
+	cc2 := r.expect(r.local_("POST", "/api/pools", map[string]any{"kind": "circleci", "accountId": 2, "repo": "acme/circle"}), 200).body["pool"].(map[string]any)
+	if cc2["name"] != "CircleCI (acme) 2" {
+		t.Fatalf("second: %v", cc2)
+	}
+	// A repository whose config CI-Plane may not write says why.
+	relay.writeErr = FieldError{Field: "repo", Message: "give the GitHub App of acme Contents and Workflows"}
+	bad = r.expect(r.local_("POST", "/api/pools", map[string]any{"kind": "circleci", "accountId": 2, "repo": "acme/relay"}), 400)
+	if !strings.Contains(bad.raw, "Contents and Workflows") {
+		t.Fatalf("may not write: %s", bad.raw)
+	}
+
+	// The account stays while a pool needs it.
+	r.expect(r.local_("DELETE", "/api/circleci", nil), 409)
+	for _, p := range []map[string]any{cc, cc2} {
+		r.expect(r.local_("DELETE", fmt.Sprintf("/api/pools/%v", p["id"]), nil), 200)
+	}
+	r.expect(r.local_("DELETE", "/api/circleci", nil), 200)
+	r.expect(r.local_("PUT", "/api/circleci", map[string]any{"token": "CCIPAT_bad_0123456789abcdef"}), 400)
+	if got := r.expect(r.local_("PUT", "/api/circleci", map[string]any{"token": good}), 200); got.body["login"] != "mia" {
+		t.Fatalf("connect: %s", got.raw)
+	}
 }

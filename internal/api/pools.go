@@ -127,7 +127,7 @@ func (s *Server) poolViews(tx *store.Tx, now int64) ([]poolView, error) {
 			v.OwnerType = a.OwnerType
 		}
 		v.HasUsageToken = s.hasUsageToken(tx, p.AccountID)
-		v.HasCircleToken = s.hasCircleToken(tx, p.ID)
+		v.HasCircleToken = p.IsCircleCI() && (s.hasCircleToken(tx, p.ID) || s.circleAccount(tx).Connected)
 		if v.Usage.Machines == nil {
 			v.Usage.Machines = []model.MachineUsage{}
 		}
@@ -229,6 +229,7 @@ func (s *Server) listPools(w http.ResponseWriter, r *http.Request) {
 		// CircleCIConfig is the file to add to the project of one.
 		CircleCI       bool            `json:"circleci"`
 		CircleCIConfig string          `json:"circleciConfig"`
+		CircleAccount  circleAccount   `json:"circleciAccount"`
 		RunLimits      []int           `json:"circleciRunLimits"`
 		PublicURL      string          `json:"publicUrl"` // empty: runs could not reach CI-Plane
 		Presets        []poolPreset    `json:"presets"`
@@ -252,6 +253,7 @@ func (s *Server) listPools(w http.ResponseWriter, r *http.Request) {
 		if resp.Repos, err = relayRepos(tx); err != nil {
 			return err
 		}
+		resp.CircleAccount = s.circleAccount(tx)
 		for i, o := range resp.Repos {
 			if a, ok := poolAccount(tx, o.AccountID); ok {
 				resp.Repos[i].OwnerType = a.OwnerType
@@ -338,11 +340,7 @@ func (q poolReq) apply(p *model.Pool) {
 	num(&p.RunLimitMin, q.RunLimitMin)
 	p.CircleCI.Project = strings.Trim(p.CircleCI.Project, "/")
 	p.CircleCI.DefinitionID = strings.ToLower(p.CircleCI.DefinitionID)
-	if p.IsCircleCI() {
-		// Its runners start through the project, not a repository on
-		// GitHub, and it has no account there.
-		p.AccountID, p.Repo = 0, ""
-	} else {
+	if !p.IsCircleCI() {
 		p.CircleCI, p.RunLimitMin = model.CircleCIPool{}, 0
 	}
 }
@@ -404,9 +402,14 @@ func checkPool(tx *store.Tx, p model.Pool) (map[string]string, error) {
 	switch {
 	case p.IsCircleCI():
 		c := p.CircleCI
+		if p.Repo != "" || c.Project == "" {
+			// Chosen as a repository: CI-Plane sets the project up.
+			if err := checkRepo(tx, p, errs); err != nil {
+				return nil, err
+			}
+		}
 		switch {
 		case c.Project == "":
-			errs["project"] = "Enter the CircleCI project that runs the runners, like gh/acme/ci-plane-relay."
 		case !circleSlugRe.MatchString(c.Project):
 			errs["project"] = "Enter the project's slug as CircleCI shows it under Project Settings, Overview, like gh/acme/ci-plane-relay."
 		}
@@ -422,41 +425,9 @@ func checkPool(tx *store.Tx, p model.Pool) (map[string]string, error) {
 		if p.RunLimitMin < 30 || p.RunLimitMin > model.DefaultRunLimitMin {
 			errs["runLimitMin"] = "Choose the plan of the CircleCI organisation: it decides how long a job may run there."
 		}
-	case p.Repo == "":
-		errs["repo"] = "Choose the private repository that runs the relay workflow."
-	case !validRepoName(p.Repo):
-		errs["repo"] = "Enter the repository as owner/name, like acme/ci-plane-relay."
 	default:
-		repos, err := relayRepos(tx)
-		if err != nil {
+		if err := checkRepo(tx, p, errs); err != nil {
 			return nil, err
-		}
-		var app string
-		for _, o := range repos {
-			if o.AccountID == p.AccountID {
-				app = o.Owner
-			}
-		}
-		owner, _, _ := strings.Cut(p.Repo, "/")
-		switch {
-		case p.AccountID == 0:
-			errs["repo"] = fmt.Sprintf("CI-Plane does not see this repository. Install the GitHub App of %s on it, then try again.", owner)
-		case app == "":
-			errs["repo"] = "Connect the GitHub account that owns the repository under Accounts, and choose the repository for its app."
-		default:
-			errs["repo"] = fmt.Sprintf("The app of %s does not see this repository. Choose it for the app with \"Choose repositories on GitHub\", then try again.", app)
-		}
-		for _, o := range repos {
-			// A pool of an earlier version has no account: any app of the
-			// repository integration that sees the repository starts it.
-			if !strings.EqualFold(o.FullName, p.Repo) || (o.AccountID != p.AccountID && (p.AccountID != 0 || o.Runners)) {
-				continue
-			}
-			delete(errs, "repo")
-			if !o.Private {
-				errs["repo"] = "This repository is public. Use a private one: its runs show the names of your runners."
-			}
-			break
 		}
 	}
 	if p.Tier < 1 || p.Tier > maxTier {
@@ -542,7 +513,7 @@ func checkPool(tx *store.Tx, p model.Pool) (map[string]string, error) {
 	// GitHub bills by repository: a pool whose budget rests on it needs a
 	// relay repository of its own, or it would count another pool's minutes.
 	for _, o := range pools {
-		if o.ID == p.ID || p.Repo == "" || !strings.EqualFold(o.Repo, p.Repo) || errs["budgetKind"] != "" {
+		if o.ID == p.ID || p.Repo == "" || p.IsCircleCI() || o.IsCircleCI() || !strings.EqualFold(o.Repo, p.Repo) || errs["budgetKind"] != "" {
 			continue
 		}
 		switch {
@@ -553,6 +524,52 @@ func checkPool(tx *store.Tx, p model.Pool) (map[string]string, error) {
 		}
 	}
 	return errs, nil
+}
+
+// checkRepo checks the repository of a pool: one the app of its account
+// sees, and private.
+func checkRepo(tx *store.Tx, p model.Pool, errs map[string]string) error {
+	switch {
+	case p.Repo == "" && p.IsCircleCI():
+		errs["repo"] = "Choose the private repository that CircleCI runs the runners from."
+	case p.Repo == "":
+		errs["repo"] = "Choose the private repository that runs the relay workflow."
+	case !validRepoName(p.Repo):
+		errs["repo"] = "Enter the repository as owner/name, like acme/ci-plane-relay."
+	default:
+		repos, err := relayRepos(tx)
+		if err != nil {
+			return err
+		}
+		var app string
+		for _, o := range repos {
+			if o.AccountID == p.AccountID {
+				app = o.Owner
+			}
+		}
+		owner, _, _ := strings.Cut(p.Repo, "/")
+		switch {
+		case p.AccountID == 0:
+			errs["repo"] = fmt.Sprintf("CI-Plane does not see this repository. Install the GitHub App of %s on it, then try again.", owner)
+		case app == "":
+			errs["repo"] = "Connect the GitHub account that owns the repository under Accounts, and choose the repository for its app."
+		default:
+			errs["repo"] = fmt.Sprintf("The app of %s does not see this repository. Choose it for the app with \"Choose repositories on GitHub\", then try again.", app)
+		}
+		for _, o := range repos {
+			// A pool of an earlier version has no account: any app of the
+			// repository integration that sees the repository starts it.
+			if !strings.EqualFold(o.FullName, p.Repo) || (o.AccountID != p.AccountID && (p.AccountID != 0 || o.Runners)) {
+				continue
+			}
+			delete(errs, "repo")
+			if !o.Private {
+				errs["repo"] = "This repository is public. Use a private one: its runs show the names of your runners."
+			}
+			break
+		}
+	}
+	return nil
 }
 
 // enterpriseRe is the slug of an enterprise on GitHub.
@@ -651,15 +668,25 @@ func newPool() model.Pool {
 type circleLookup struct {
 	project model.CircleCIPool
 	token   string // a new token to store
+	login   string // the CircleCI login of a new token, which becomes the account's
 	field   string // the field an error belongs to
 	err     string
 	done    bool
 }
 
-// lookupCircle asks CircleCI about the project of a pool on CircleCI, with
-// the new token or the stored one, when the project or the token changes
-// or the pool does not know the project's ids yet. It runs before the
-// pool is stored: nothing waits for CircleCI inside a transaction.
+// circleConfigOurs reports whether a CircleCI config is one CI-Plane wrote,
+// of this version or an earlier one, which it may replace.
+func circleConfigOurs(old string) bool {
+	return strings.HasPrefix(strings.TrimSpace(old), "# CI-Plane relay for CircleCI")
+}
+
+// lookupCircle sets up the project of a pool on CircleCI and reads its ids,
+// with the new token, the pool's own or that of the connected account,
+// when the repository, the project or the token changes or the pool does
+// not know the project's ids yet. A pool chosen by its repository gets
+// CI-Plane's config committed there by the app of its account, and the
+// repository set up as a project on CircleCI. It runs before the pool is
+// stored: nothing waits for GitHub or CircleCI inside a transaction.
 func (s *Server) lookupCircle(ctx context.Context, id int64, req poolReq) circleLookup {
 	var out circleLookup
 	p, before := newPool(), model.Pool{}
@@ -674,10 +701,11 @@ func (s *Server) lookupCircle(ctx context.Context, id int64, req poolReq) circle
 		before = p
 	}
 	req.apply(&p)
-	if !p.IsCircleCI() || p.CircleCI.Project == "" || !circleSlugRe.MatchString(p.CircleCI.Project) {
+	byRepo := p.Repo != "" && validRepoName(p.Repo)
+	if !p.IsCircleCI() || (!byRepo && (p.CircleCI.Project == "" || !circleSlugRe.MatchString(p.CircleCI.Project))) {
 		return out
 	}
-	if s.d.CircleCI == nil {
+	if s.d.CircleCI == nil || (byRepo && s.d.Relay == nil) {
 		out.field, out.err = "kind", "Pools on CircleCI are not available in this mode."
 		return out
 	}
@@ -689,32 +717,62 @@ func (s *Server) lookupCircle(ctx context.Context, id int64, req poolReq) circle
 	case token != "" && (len(token) < minTokenLen || len(token) > maxTokenLen || strings.ContainsAny(token, " \t\r\n")):
 		out.field, out.err = "circleToken", "This does not look like an API token of CircleCI. Copy it again from User Settings, Personal API Tokens on CircleCI."
 		return out
-	case token == "" && id != 0:
+	case token == "" && s.d.Box != nil:
 		_ = s.d.Store.View(func(tx *store.Tx) error {
-			if b, err := s.d.Box.Get(tx, CircleCITokenName(id)); err == nil {
+			if b, err := s.d.Box.Get(tx, CircleCITokenName(id)); err == nil && id != 0 && len(b) > 0 {
+				token = string(b)
+			} else if b, err := s.d.Box.Get(tx, CircleCIAccountName); err == nil {
 				token = string(b)
 			}
 			return nil
 		})
 	}
 	if token == "" {
-		out.field, out.err = "circleToken", "Enter a personal API token of CircleCI, from User Settings, Personal API Tokens. CI-Plane starts the pipelines with it."
+		out.field, out.err = "circleToken", "Enter a personal API token of CircleCI, from User Settings, Personal API Tokens. CI-Plane sets up the project and starts the pipelines with it."
 		return out
 	}
 	c, b := p.CircleCI, before.CircleCI
-	if out.token == "" && before.IsCircleCI() && c.Project == b.Project && c.DefinitionID == b.DefinitionID && c.Branch == b.Branch && b.ProjectID != "" {
+	same := before.IsCircleCI() && b.ProjectID != "" && c.DefinitionID == b.DefinitionID && c.Branch == b.Branch
+	if byRepo {
+		same = same && p.Repo == before.Repo && p.AccountID == before.AccountID
+	} else {
+		same = same && c.Project == b.Project
+	}
+	if out.token == "" && same {
 		return out // nothing changed that CircleCI would have to say
 	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	looked, err := s.d.CircleCI.Lookup(ctx, c, token)
-	if err != nil {
-		out.field, out.err = "project", upperFirst(err.Error())+"."
+	fail := func(field string, err error) circleLookup {
+		out.field, out.err = field, upperFirst(strings.TrimRight(err.Error(), "."))+"."
 		var fe FieldError
 		if errors.As(err, &fe) {
 			out.field = fe.Field
 		}
 		return out
+	}
+	if out.token != "" {
+		login, err := s.d.CircleCI.Me(ctx, out.token)
+		if err != nil {
+			return fail("circleToken", err)
+		}
+		out.login = login
+	}
+	var looked model.CircleCIPool
+	var err error
+	if byRepo {
+		// The config first: following the repository on CircleCI starts a
+		// pipeline of what is there.
+		if err := s.d.Relay.WriteFile(ctx, p.AccountID, p.Repo, ".circleci/config.yml", s.d.CircleCI.Config(), "CI-Plane's config for CircleCI", circleConfigOurs); err != nil {
+			return fail("repo", err)
+		}
+		looked, err = s.d.CircleCI.Setup(ctx, p.Repo, token)
+		looked.DefinitionID, looked.Branch = c.DefinitionID, c.Branch
+	} else {
+		looked, err = s.d.CircleCI.Lookup(ctx, c, token)
+	}
+	if err != nil {
+		return fail("project", err)
 	}
 	out.project, out.done = looked, true
 	return out
@@ -742,6 +800,11 @@ func (s *Server) storePool(w http.ResponseWriter, r *http.Request, id int64, req
 		}
 		tier, before := p.Tier, p
 		req.apply(&p)
+		if id == 0 {
+			if err := poolDefaults(tx, &p, req); err != nil {
+				return err
+			}
+		}
 		if errs, err = checkPool(tx, p); err != nil {
 			return err
 		}
@@ -840,7 +903,12 @@ func (s *Server) storePool(w http.ResponseWriter, r *http.Request, id int64, req
 		}
 		switch {
 		case p.IsCircleCI() && circle.token != "":
-			return s.d.Box.Put(tx, CircleCITokenName(p.ID), []byte(circle.token))
+			// A token entered in a pool is the account's: every pool on
+			// CircleCI uses it, unless it has one of its own from before.
+			if err := s.d.Box.Drop(tx, CircleCITokenName(p.ID)); err != nil {
+				return err
+			}
+			return s.saveCircleAccount(tx, circle.token, circle.login)
 		case !p.IsCircleCI() && s.d.Box != nil:
 			return s.d.Box.Drop(tx, CircleCITokenName(p.ID))
 		}
