@@ -1,0 +1,121 @@
+# CI-Plane relay for CircleCI: runs one runner of CI-Plane on a machine of
+# CircleCI when CI-Plane sends a GitHub Actions job here. CI-Plane starts a
+# pipeline of this project by itself, one per runner, and hands a runner only
+# to a pipeline it started from exactly this file: keep it as it is. Pushes
+# to the repository start nothing. Each pipeline uses the credits of this
+# project's organisation.
+version: 2.1
+
+parameters:
+  runner:
+    type: string
+    default: ""
+  url:
+    type: string
+    default: ""
+  machine:
+    type: string
+    default: large
+
+jobs:
+  runner:
+    machine:
+      image: ubuntu-2404:current
+    resource_class: << pipeline.parameters.machine >>
+    steps:
+      - run:
+          name: Run the runner of CI-Plane
+          no_output_timeout: 30m
+          environment:
+            CI_PLANE_URL: << pipeline.parameters.url >>
+            # A runner that gets no job within this time stops by itself, so
+            # that it does not use credits while CI-Plane cannot remove it.
+            IDLE_MINUTES: "20"
+          command: |
+            set -euo pipefail
+            case "$CI_PLANE_URL" in
+              https://*) ;;
+              *) echo "The address of CI-Plane must start with https://" >&2; exit 1 ;;
+            esac
+            url="${CI_PLANE_URL%/}"
+            dir=$(mktemp -d)
+            answer="$dir/answer.json"
+            config="$dir/config"
+            script="$dir/start.sh"
+            touch "$answer" "$config" "$script"
+            chmod 600 "$answer" "$config" "$script"
+
+            # Collect the runner. CI-Plane hands it only to the pipeline it
+            # started, which the OIDC token of this job proves. The token names
+            # CI-Plane's address as its audience: it is no good anywhere else,
+            # nor is a token made for another address any good here.
+            code=000
+            for try in 1 2 3 4 5 6; do
+              oidc=$(circleci run oidc get --claims "$(jq -cn --arg u "$url" '{aud: $u}')" 2>/dev/null) || oidc=""
+              if [ -n "$oidc" ]; then
+                code=$(curl -sS -o "$answer" -w '%{http_code}' -X POST \
+                  -H "Authorization: Bearer $oidc" "$url/webhook/circleci") || code=000
+              fi
+              case "$code" in
+                200) break ;;
+                000|429|5??) sleep $((try * 5)) ;;
+                *) break ;;
+              esac
+            done
+            if [ "$code" != 200 ]; then
+              echo "CI-Plane did not hand out the runner (HTTP $code): $(jq -r '.error // empty' "$answer" 2>/dev/null || true)" >&2
+              exit 1
+            fi
+            name=$(jq -r .runner "$answer")
+            case "$name" in
+              ci-plane-*[!a-z0-9-]*|"") echo "CI-Plane named no runner" >&2; exit 1 ;;
+              ci-plane-*) ;;
+              *) echo "CI-Plane named no runner" >&2; exit 1 ;;
+            esac
+            jq -j .jitconfig "$answer" > "$config"
+            jq -r .script "$answer" > "$script"
+            rm -f "$answer"
+
+            # Start the runner the way a worker of CI-Plane does: in the same
+            # two containers (its own Docker daemon and the runner image), so
+            # the job finds the same environment as on a worker. The script
+            # comes from CI-Plane and reads the configuration from its input;
+            # neither the job nor the script sees the variables of this job.
+            { cat "$config"; echo; } | env -i HOME="$HOME" PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin sh "$script"
+            rm -rf "$dir"
+
+            # The runner exits after its one job. Until it takes one, there is
+            # no job log (_diag/Worker_*.log) in it. A line now and then keeps
+            # CircleCI from ending a step that prints nothing.
+            deadline=$(( $(date +%s) + IDLE_MINUTES * 60 ))
+            busy=false
+            tick=0
+            while [ "$(docker inspect -f '{{.State.Running}}' "$name-runner" 2>/dev/null)" = true ]; do
+              if [ "$busy" = false ]; then
+                if docker exec "$name-runner" sh -c 'ls /home/runner/_diag/Worker_*.log >/dev/null 2>&1'; then
+                  busy=true
+                  echo "The runner $name took its job."
+                elif [ "$(date +%s)" -ge "$deadline" ]; then
+                  echo "No job came within $IDLE_MINUTES minutes; stopping the runner."
+                  docker stop -t 20 "$name-runner" >/dev/null || true
+                  exit 0
+                fi
+              fi
+              tick=$((tick + 1))
+              if [ $((tick % 30)) = 0 ]; then
+                echo "The runner $name is still running ($(date -u +%H:%M) UTC)."
+              fi
+              sleep 10
+            done
+            code=$(docker inspect -f '{{.State.ExitCode}}' "$name-runner" 2>/dev/null || echo 1)
+            if [ "$code" != 0 ]; then
+              echo "The runner ended with code $code" >&2
+              docker logs --tail 40 "$name-runner" 2>&1 || true
+            fi
+            exit "$code"
+
+workflows:
+  ci-plane-relay:
+    when: << pipeline.parameters.runner >>
+    jobs:
+      - runner

@@ -29,9 +29,11 @@ type Deps struct {
 	Engine  *engine.Engine
 	Workers Workers
 	GitHub  GitHub
-	Relay   Relay       // runs the runners of the pools; may be nil
-	Box     *secret.Box // the tokens that read the billing of personal accounts; may be nil
-	Version string
+	Relay   Relay // runs the runners of the pools; may be nil
+	// CircleCI runs the runners of the pools on CircleCI; may be nil.
+	CircleCI CircleCI
+	Box      *secret.Box // the tokens that read the billing of personal accounts; may be nil
+	Version  string
 
 	// Demo marks the demo: the setup assistant counts the password as done.
 	Demo bool
@@ -275,7 +277,7 @@ func pathID(w http.ResponseWriter, r *http.Request) (int64, bool) {
 // (the server's bypass path /webhook): GitHub's webhooks, checked by their
 // signature, and below them /webhook/relay, where runs of the relay
 // workflow collect their runner with the run's OIDC token as proof.
-func Webhooks(webhook http.Handler, relay Relay) http.Handler {
+func Webhooks(webhook http.Handler, relay Relay, circle CircleCI) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/webhook":
@@ -290,6 +292,12 @@ func Webhooks(webhook http.Handler, relay Relay) http.Handler {
 				return
 			}
 			relay.ServeHTTP(w, r)
+		case "/webhook/circleci":
+			if circle == nil {
+				http.Error(w, "pools on CircleCI are not available here", http.StatusServiceUnavailable)
+				return
+			}
+			circle.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}

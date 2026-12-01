@@ -116,6 +116,36 @@ type Relay interface {
 	Workflow() string
 }
 
+// CircleCI runs the runners of the pools of kind model.PoolCircleCI on
+// machines of CircleCI.
+type CircleCI interface {
+	// ServeHTTP hands jobs of pipelines on CircleCI their runner
+	// (/webhook/circleci on the tunnel).
+	http.Handler
+	// Check says what keeps a pool from working.
+	Check(ctx context.Context, pool model.Pool) RelayCheck
+	// Lookup checks a token and reads the ids of the project with it; its
+	// error says what to do.
+	Lookup(ctx context.Context, project model.CircleCIPool, token string) (model.CircleCIPool, error)
+	// Config is the .circleci/config.yml to add to the project of a pool.
+	Config() string
+}
+
+// FieldError is an error that belongs to one field of a form, by its JSON
+// name.
+type FieldError struct {
+	Field   string
+	Message string
+}
+
+func (e FieldError) Error() string { return e.Message }
+
+// CircleCITokenName is the name of the secret that holds the API token of
+// CircleCI of a pool.
+func CircleCITokenName(poolID int64) string {
+	return "circleci:pool:" + strconv.FormatInt(poolID, 10) + ":token"
+}
+
 // RelayCheck is what keeps a pool from working.
 type RelayCheck struct {
 	Problems []string `json:"problems"` // one sentence each; none if it is ready

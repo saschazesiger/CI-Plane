@@ -117,6 +117,7 @@ func run(logger *log.Logger) error {
 		eng     *engine.Engine
 		svc     Services
 		relay   api.Relay
+		circle  api.CircleCI
 		runners []func(context.Context) // what runs until shutdown
 		extra   http.Handler
 		webhook http.Handler
@@ -145,7 +146,7 @@ func run(logger *log.Logger) error {
 		defer d.Close()
 		st, eng = d.Store, d.Engine
 		svc = Services{Workers: d.Workers, GitHub: d.GitHub}
-		relay = d.Relay
+		relay, circle = d.Relay, d.CircleCI
 		runners = append(runners, d.Run)
 		extra = d.Pages
 		tunnel = d.Cloudflare
@@ -192,6 +193,7 @@ func run(logger *log.Logger) error {
 		eng = engine.New(st, svc.Forge, svc.Fleet)
 		eng.Logf = logger.Printf
 		eng.Relay, relay = svc.Relay, svc.Relay
+		eng.CircleCI, circle = svc.CircleCI, svc.CircleCI
 		eng.Billing = svc.Billing
 		webhook = svc.Webhook(eng.HandleJob)
 		runners = append(runners, eng.Run)
@@ -208,8 +210,9 @@ func run(logger *log.Logger) error {
 		AdminPassword: cfg.adminPassword,
 		Open:          cfg.demo && !cfg.demoFresh,
 		// GitHub delivers its webhooks without a login; they carry its
-		// signature, and runs of the relay workflow their OIDC token.
-		Bypass:        map[string]http.Handler{"/webhook": api.Webhooks(webhook, relay)},
+		// signature, and runs of the relay workflow and jobs on CircleCI
+		// their OIDC token.
+		Bypass:        map[string]http.Handler{"/webhook": api.Webhooks(webhook, relay, circle)},
 		BypassLabel:   "webhook",
 		AccessSession: "24h",
 		Assets:        web.FS,
@@ -224,7 +227,7 @@ func run(logger *log.Logger) error {
 		return err
 	}
 	srv := api.New(api.Deps{
-		App: app, Store: st, Engine: eng, Workers: svc.Workers, GitHub: svc.GitHub, Relay: relay, Box: box,
+		App: app, Store: st, Engine: eng, Workers: svc.Workers, GitHub: svc.GitHub, Relay: relay, CircleCI: circle, Box: box,
 		Version: version, Demo: cfg.demo && !cfg.demoFresh, Extra: extra, Logf: logger.Printf,
 	})
 	defer srv.Close()

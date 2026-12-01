@@ -3,6 +3,7 @@ package demo
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/saschazesiger/CI-Plane/internal/api"
+	"github.com/saschazesiger/CI-Plane/internal/circleci"
 	"github.com/saschazesiger/CI-Plane/internal/engine"
 	"github.com/saschazesiger/CI-Plane/internal/github"
 	"github.com/saschazesiger/CI-Plane/internal/model"
@@ -357,6 +359,33 @@ func (*Relay) Check(context.Context, int64, string) api.RelayCheck {
 
 // Workflow implements api.Relay.
 func (*Relay) Workflow() string { return github.RelayWorkflowYAML }
+
+// CircleCI stands in for CircleCI: the simulated world runs the runners of
+// pools on CircleCI too, and every project and token is taken as it is.
+type CircleCI struct{}
+
+func (*CircleCI) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
+	http.Error(w, "not in demo mode", http.StatusNotFound)
+}
+
+// Check implements api.CircleCI.
+func (*CircleCI) Check(context.Context, model.Pool) api.RelayCheck {
+	return api.RelayCheck{Problems: []string{}}
+}
+
+// Lookup implements api.CircleCI: made-up ids, the same for the same project.
+func (*CircleCI) Lookup(_ context.Context, c model.CircleCIPool, _ string) (model.CircleCIPool, error) {
+	sum := sha256.Sum256([]byte(c.Project))
+	id := func(b []byte) string {
+		h := hex.EncodeToString(b)
+		return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32]
+	}
+	c.OrgID, c.ProjectID = id(sum[:16]), id(sum[16:])
+	return c, nil
+}
+
+// Config implements api.CircleCI.
+func (*CircleCI) Config() string { return circleci.ConfigYAML }
 
 // poolHosts runs the runners of pools in the simulated world. A pool the
 // visitor adds is there at once: nothing has to be reached.

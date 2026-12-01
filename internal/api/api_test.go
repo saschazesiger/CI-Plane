@@ -187,7 +187,7 @@ func newRigOn(t *testing.T, st *store.Store, demo bool, reset string) *rig {
 	})
 	r.app, err = server.New(server.Config{
 		Name: "CI-Plane", Slug: "ci-plane", Version: "test", DataDir: t.TempDir(), AdminPassword: reset, Open: demo,
-		Bypass:      map[string]http.Handler{"/webhook": Webhooks(webhook, relayFunc(relay))},
+		Bypass:      map[string]http.Handler{"/webhook": Webhooks(webhook, relayFunc(relay), nil)},
 		BypassLabel: "webhook",
 		KV:          store.ServerKV{St: st}, Sealer: box, Tunnel: r.tunnel, Logf: t.Logf,
 	})
