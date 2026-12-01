@@ -196,3 +196,39 @@ func TestLive(t *testing.T) {
 		t.Errorf("remove: %v", err)
 	}
 }
+
+// TestLiveCredits reads the credits of this month from CircleCI:
+//
+//	CIRCLECI_TOKEN=... CIRCLECI_PROJECT=gh/acme/ci-plane-circleci \
+//	go test -tags circlecilive -run TestLiveCredits -v ./internal/circleci/
+func TestLiveCredits(t *testing.T) {
+	ccToken, project := need(t, "CIRCLECI_TOKEN"), need(t, "CIRCLECI_PROJECT")
+	st, err := store.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	key := make([]byte, 32)
+	_, _ = rand.Read(key)
+	box, _ := secret.New(key)
+	s := New(st, box, nil, t.Logf)
+	var pool model.Pool
+	if err := st.Tx(func(tx *store.Tx) error {
+		pool, err = tx.AddPool(model.Pool{Name: "CircleCI", Kind: model.PoolCircleCI, CircleCI: model.CircleCIPool{Project: project}})
+		if err != nil {
+			return err
+		}
+		return box.Put(tx, api.CircleCITokenName(pool.ID), []byte(ccToken))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	u, err := s.PoolUsage(t.Context(), pool, now.Year(), now.Month())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.Credits <= 0 || u.Minutes <= 0 {
+		t.Errorf("no credits this month: %+v", u)
+	}
+	t.Logf("%s: %.0f credits in %.1f minutes this month", project, u.Credits, u.Minutes)
+}
