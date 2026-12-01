@@ -12,27 +12,13 @@ later. Nothing here works today unless it says so.
 ## 🧩 Other CI services as pools
 
 [Pools](pools.md) start a runner of GitHub Actions through a workflow on a machine of GitHub Actions. A CI service
-that is not a provider of GitHub Actions runners would need an adapter of its own: another way to start the machine,
-and another way for the machine to prove who it is when it collects the runner.
+that is not a provider of GitHub Actions runners needs an adapter of its own: another way to start the machine,
+and another way for the machine to prove who it is when it collects the runner. CircleCI has one.
 
-### CircleCI 📝
+### CircleCI ✅
 
-CircleCI is a CI of its own, not a provider of GitHub Actions runners. An adapter would need:
-
-- **Start**: start a pipeline through CircleCI's API with the runner's name as a pipeline parameter.
-- **Config**: a config in a CircleCI project that runs the relay script on a machine executor (Docker must be
-  available, as on a GitHub machine).
-- **Collect**: CircleCI's OIDC token (`$CIRCLE_OIDC_TOKEN`, issuer `https://oidc.circleci.com/org/<organization id>`)
-  instead of GitHub's, with checks of its own claims (project, pipeline, who started it) in place of those of
-  [`/webhook/relay`](pools.md#-security).
-- **Watch**: list and cancel pipelines, as the runs of the relay workflow are listed and stopped now.
-- **Secret**: a CircleCI API token, stored encrypted through `internal/secret`.
-
-Limits to know:
-
-- Jobs end after 1 hour on the Free plan, 3 hours on Performance, 5 hours on Scale.
-- OIDC tokens live 1 hour by default.
-- **Check the terms of use first**: whether CircleCI allows running another CI's runner on its machines.
+Built in: see [Pools on CircleCI](pools.md#-circleci). Its tests cover it against a simulated CircleCI only; the first
+pool on a real CircleCI project is its first real test.
 
 ### Travis CI 📝 (not recommended)
 

@@ -3,8 +3,9 @@
 This page covers pools: what they are and when to use one, the providers, how a runner starts on a pool, the setup,
 tiers, the budget, the pause after failures, what it costs and what can go wrong.
 
-A **pool** is a source of runners that CI-Plane does not run itself: machines of GitHub, of Blacksmith, or of any
-other provider whose machines run GitHub Actions jobs by a `runs-on` label. CI-Plane starts a runner there through a
+A **pool** is a source of runners that CI-Plane does not run itself: machines of GitHub, of Blacksmith, of any
+other provider whose machines run GitHub Actions jobs by a `runs-on` label, or of CircleCI
+([below](#-circleci)). CI-Plane starts a runner there through a
 small workflow in a private repository of yours, the **relay repository**. The job's workflow stays as it is: the job
 keeps its labels (`ci-plane`, maybe `large`), and GitHub gives it to the runner CI-Plane started, like to any runner
 with those labels.
@@ -24,9 +25,10 @@ to:
 | **GitHub-hosted runners** | `ubuntu-latest` | none by default: enter the label of a [larger runner](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) of your plan, if you have one | Uses the Actions minutes of the relay repository's owner. |
 | **Blacksmith** | `blacksmith-4vcpu-ubuntu-2404` | `blacksmith-8vcpu-ubuntu-2404` | Organisations only: [Blacksmith's GitHub App](https://docs.blacksmith.sh/blacksmith-runners/overview) must be installed on the organisation of the relay repository. Blacksmith bills its own minutes. |
 | **Another provider** | the label the provider gives you | the label the provider gives you, or none | Any provider whose machines run GitHub Actions jobs by a `runs-on` label, set up for the relay repository. See [Future work](future.md#-other-providers-of-github-actions-runners) for providers that should work but are untested. |
+| **CircleCI** | resource class `large` (4 vCPUs, 15 GB) | resource class `xlarge` (8 vCPUs, 32 GB) | Not a provider of GitHub Actions runners: CI-Plane starts the runner through a pipeline of a CircleCI project instead of the relay workflow ([below](#-circleci)). Uses the credits of the project's organisation. |
 
-The provider is only the preset a pool starts from: all pools work the same way, and differ only in the labels of
-their machines. The machine must have Docker, `curl` and `jq`, as GitHub-hosted Ubuntu machines and Blacksmith's do.
+The provider is only the preset a pool starts from: all pools but those on CircleCI work the same way, and differ
+only in the labels of their machines. The machine must have Docker, `curl` and `jq`, as GitHub-hosted Ubuntu machines and Blacksmith's do.
 
 ## 🔁 How a runner starts on a pool
 
@@ -111,6 +113,77 @@ Pools of earlier versions start their runs through the app of the repository int
 repository, and keep doing so; such repositories are offered in the pool's dialog too. An account that a pool uses
 cannot be removed: choose another repository for the pool, or remove the pool, first.
 
+## ⭕ CircleCI
+
+CircleCI runs no GitHub Actions jobs, but its machines run anything, so a runner of CI-Plane can run there too. The
+job notices nothing: the runner is registered with GitHub as on any other pool, and starts in the same two containers
+with the same script, its own Docker daemon and the runner image of the settings
+([below](#-the-same-environment-everywhere)). GitHub gives it the job by its labels.
+
+```mermaid
+sequenceDiagram
+  participant G as GitHub
+  participant M as CI-Plane
+  participant C as CircleCI (project of the pool, machine executor)
+  M->>G: register a just-in-time runner (as always)
+  M->>C: trigger a pipeline (runner name, CI-Plane's address, resource class)
+  C->>M: POST /webhook/circleci with the job's OIDC token
+  M->>C: is this pipeline's config CI-Plane's, unchanged?
+  M->>C: the runner's configuration and the start script
+  C->>C: start the job's Docker daemon and the runner container
+  C->>G: the runner connects and takes the job
+  G->>M: workflow_job in_progress, completed
+  C-->>M: the workflow succeeded: the runner ended
+  M->>G: remove the registration; cancel the workflow if it still runs
+```
+
+**Set it up**
+
+1. **Create a private repository** for it, for example `acme/ci-plane-circleci`, and set it up as a project on
+   CircleCI.
+2. **Add the config**: the pool on the **Pools** page shows it; commit it as `.circleci/config.yml` on the default
+   branch, unchanged. The file is
+   [`internal/circleci/config.yml`](../internal/circleci/config.yml). A push starts nothing: its only workflow runs
+   when CI-Plane names a runner.
+3. **Create a personal API token** on CircleCI (*User Settings → Personal API Tokens*). CI-Plane starts and cancels
+   the pipelines with it; it keeps it encrypted and never shows it again.
+4. **Add a pool** on the **Pools** page with the provider *CircleCI*: the project's slug as *Project Settings →
+   Overview* shows it, like `gh/acme/ci-plane-circleci`, the token, and the plan of the organisation. A project
+   connected through CircleCI's GitHub App has a slug like `circleci/<organization id>/<project id>`; enter its
+   pipeline definition too (*Project Settings → Pipelines*). CI-Plane asks CircleCI about the project when the pool
+   is saved, and says what is wrong.
+5. **Check** says *Ready*, or what is still missing. Whether the config is right shows with the first runner: a
+   pipeline that runs another config gets nothing, and the pool [pauses](#-when-a-pool-fails).
+
+**Fields of a pool on CircleCI** (the others are those of every pool, [below](#-fields); there is no repository,
+and the budget is in runner minutes)
+
+| Field | Default | Meaning |
+|---|---|---|
+| Project | | The slug of the CircleCI project with CI-Plane's config. |
+| Pipeline definition | empty | The id of the pipeline definition, for projects connected through CircleCI's GitHub App. Empty: the project's pipeline. |
+| Branch | empty | The branch with the config. Empty: the default branch. |
+| CircleCI plan | Free | Free, Performance or Scale: how long a job may run there, 1, 3 or 5 hours. CI-Plane ends the runner 10 minutes earlier, as a job that ran too long. |
+| API token | | A personal API token of CircleCI that sees the project. |
+| Machine for standard and large jobs | `large`, `xlarge` | Resource classes of CircleCI's [machine executor](https://circleci.com/docs/reference/configuration-reference/#machine-executor-linux), like `medium`, `large`, `xlarge`, `2xlarge`, or `arm.large` for an image of ARM. |
+
+**What to know**
+
+- **Time.** CircleCI ends a job after 1 hour on the Free plan, 3 on Performance, 5 on Scale. Choose the plan in the
+  pool: a job that runs longer is ended by CI-Plane shortly before, and not run again.
+- **Credits.** Each runner is a job on a machine of CircleCI, billed in credits by the minute and resource class,
+  from the moment the machine starts until the runner exits: about a minute more than the job, plus the pull of the
+  images. A runner that gets no job within 20 minutes stops by itself.
+- **Terms of use.** Running the runner of another CI on CircleCI's machines is not forbidden in so many words by its
+  acceptable use policy, but the terms of service apply: read them for your plan.
+- **The pipelines are what containers are on a worker.** CI-Plane follows the workflow of each runner's pipeline: a
+  workflow that succeeded is a runner that ended, one that failed or was cancelled a runner that ended badly. A
+  pipeline without workflow three minutes after it was triggered never ran CI-Plane's config: the pipeline's errors
+  on CircleCI say why.
+- **Security.** The job proves with its OIDC token of CircleCI who it is
+  ([Security](#-security)). Whoever may push to the project's repository can change `.circleci/config.yml`, but a
+  pipeline that runs a changed config gets no runner.
+
 ## 🪜 Tiers
 
 A pool has a tier from 1 to 9, like a worker ([Workers](workers.md#-tiers)). The lowest tier with room wins.
@@ -144,7 +217,7 @@ A job whose last start failed on a pool tries anything else first, as on a worke
 | Field | Default | Range | Meaning |
 |---|---|---|---|
 | Name | the provider's | up to 40 characters | Unique among pools and workers. |
-| Provider | GitHub-hosted runners | GitHub-hosted runners, Blacksmith, another provider | Fills in the machines. |
+| Provider | GitHub-hosted runners | GitHub-hosted runners, Blacksmith, another provider, CircleCI | Fills in the machines. CircleCI has fields of its own ([above](#-circleci)). |
 | Repository | | a private repository CI-Plane sees | The relay repository with `.github/workflows/ci-plane-relay.yml`. Its owner pays the minutes. |
 | Tier | 9 | 1 to 9 | 1 is used first; workers of the same tier go first. |
 | Use | for jobs that have waited 3 minutes | at once, or 0 minutes to 24 hours | Only jobs that have waited this long for room go to the pool. |
@@ -289,7 +362,7 @@ The pool shows why it pauses and until when, and a waiting job's reason says so:
 
 ## 🧱 The same environment everywhere
 
-On a pool's machine, the relay workflow starts the same two containers as on a worker, with the same start script:
+On a pool's machine, the relay workflow (or the pipeline on CircleCI) starts the same two containers as on a worker, with the same start script:
 the job's own Docker daemon (`docker:dind`) and the runner image from the settings
 ([How it works](how-it-works.md#-on-the-worker)). A job finds the same tools, the same paths and its own Docker
 wherever it runs. Left out there is what only makes sense on a server that is shared and kept:
@@ -322,7 +395,7 @@ A standard GitHub-hosted machine of a private repository has fewer CPUs than the
 | The runner is not online within ten minutes (no machine free, parallel job limit) | The runner is given up, the job goes back to the queue, and the pool pauses ([above](#-when-a-pool-fails)). |
 | The run ends before its runner took the job | Like a runner that exits on a worker: the job goes back to the queue with growing waits. |
 | The run is cancelled or the machine dies while the job runs | Like a lost worker: once GitHub fails the job, CI-Plane has GitHub run it again ([Reliability](reliability.md#-a-job-whose-worker-is-lost)). |
-| The job runs into the six hours a run of the relay workflow may take | CI-Plane ends the runner ten minutes earlier, as a job that ran too long. It is not run again. *A job may run at most* applies as well, if it is shorter. |
+| The job runs into the six hours a run of the relay workflow may take, or the hours of the plan on CircleCI | CI-Plane ends the runner ten minutes earlier, as a job that ran too long. It is not run again. *A job may run at most* applies as well, if it is shorter. |
 | The job is taken by another runner meanwhile | The runner on the pool is not needed: its registration is removed and its run is stopped. |
 | CI-Plane restarts while runs start | The configurations waiting to be collected are stored encrypted, so the runs still get them. |
 | CI-Plane is down while runners wait on a pool | Each stops by itself after 20 minutes without a job. A job that is running finishes. |
@@ -351,3 +424,19 @@ A standard GitHub-hosted machine of a private repository has fewer CPUs than the
 - **What the job sees.** The script and the containers run without the variables and tokens of the relay workflow,
   which has only `id-token: write`. The job runs in the runner container, as on a worker.
 - The relay repository is private, because its runs show the names of your runners. They never show a configuration.
+
+**On CircleCI** the job shows CircleCI's OIDC token at `https://<your address>/webhook/circleci`, made with CI-Plane's
+address as its audience (`circleci run oidc get`). CI-Plane checks its signature against the keys CircleCI publishes
+for the organisation of the pool's project (found through its OIDC discovery document, on CircleCI's own host), the
+issuer of that organisation, the audience and the expiry, and that:
+
+- it names the pool's project, by CircleCI's id;
+- it names the pipeline CI-Plane triggered for a runner that waits, by the id CircleCI gave the pipeline when it was
+  triggered: a pipeline started by anyone else, or by a push, gets nothing;
+- the job is not a rerun with SSH, into which a person could log in;
+- CircleCI reports the pipeline's config to be CI-Plane's, unchanged: whoever may push to the project's repository
+  cannot change the steps that run the runner;
+- only one job collects the runner: a rerun of the workflow is another job and gets nothing.
+
+The configuration never goes to CircleCI as a parameter; the pipeline's parameters show the runner's name, CI-Plane's
+address and the resource class only. The API token of the pool is kept encrypted and sent to CircleCI's API only.

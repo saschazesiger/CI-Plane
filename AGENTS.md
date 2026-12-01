@@ -15,6 +15,7 @@ file. Read [docs/how-it-works.md](docs/how-it-works.md) for the design before ch
 | `internal/sim/` | `Forge` and `Fleet` in memory: tests and demo mode |
 | `internal/node/` | workers over SSH: implements `engine.Fleet` and `api.Workers`; `docker.go` holds the start script of a runner, also used on pools |
 | `internal/github/` | GitHub Apps: implements `engine.Forge` and `api.GitHub`, webhooks; `relay.go` starts the runners of pools through the relay workflow and hands them out at `/webhook/relay` |
+| `internal/circleci/` | pools on CircleCI: starts their runners through a pipeline per runner (`config.yml` is the project's config) and hands them out at `/webhook/circleci` |
 | `internal/api/` | CI-Plane's HTTP API, registered on the Z-Dash server; `services.go` holds the contracts |
 | `internal/demo/` | demo mode on the simulator |
 | `web/` | the interface, on the Z-Dash shell |
