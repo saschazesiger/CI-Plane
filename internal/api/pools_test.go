@@ -553,6 +553,28 @@ func TestCircleCIPools(t *testing.T) {
 		t.Fatalf("checked %q", circle.checked)
 	}
 
+	// Its runners are removed from where they were started: while one is
+	// on it, the pool keeps its provider and project.
+	if err := r.st.Tx(func(tx *store.Tx) error {
+		return tx.SaveRunner(model.Runner{ID: "r1", Name: "ci-plane-x-circleci-r1", WorkerID: -id, State: model.RunnerBusy, CreatedAt: 1})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	bad := r.expect(r.local_("PATCH", path, map[string]any{"kind": "github", "accountId": 1, "repo": "acme/relay", "standard": "ubuntu-latest"}), 400)
+	if !strings.Contains(field(bad, "kind"), "Runners are on this pool") {
+		t.Fatalf("kind with runners: %s", bad.raw)
+	}
+	bad = r.expect(r.local_("PATCH", path, map[string]any{"project": "gh/acme/other"}), 400)
+	if !strings.Contains(field(bad, "project"), "Runners are on this pool") {
+		t.Fatalf("project with runners: %s", bad.raw)
+	}
+	r.expect(r.local_("PATCH", path, map[string]any{"max": 4}), 200)
+	if err := r.st.Tx(func(tx *store.Tx) error {
+		return tx.SaveRunner(model.Runner{ID: "r1", Name: "ci-plane-x-circleci-r1", WorkerID: -id, State: model.RunnerRemoved, CreatedAt: 1})
+	}); err != nil {
+		t.Fatal(err)
+	}
+
 	// Removed with its token.
 	r.expect(r.local_("DELETE", path, nil), 200)
 	_ = r.st.View(func(tx *store.Tx) error {

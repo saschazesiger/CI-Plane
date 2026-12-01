@@ -698,6 +698,27 @@ func (s *Server) storePool(w http.ResponseWriter, r *http.Request, id int64, req
 		if errs, err = checkPool(tx, p); err != nil {
 			return err
 		}
+		if id != 0 && (p.Kind != before.Kind || p.CircleCI.Project != before.CircleCI.Project ||
+			p.CircleCI.DefinitionID != before.CircleCI.DefinitionID || p.CircleCI.Branch != before.CircleCI.Branch) {
+			// Its runners were started there and are removed from there.
+			runners, err := tx.ActiveRunners()
+			if err != nil {
+				return err
+			}
+			active := 0
+			for _, x := range runners {
+				if x.WorkerID == p.WorkerID() {
+					active++
+				}
+			}
+			if active > 0 {
+				field := "project"
+				if p.Kind != before.Kind {
+					field = "kind"
+				}
+				errs[field] = "Runners are on this pool right now. Switch it off, wait until they are done, then change where it starts them."
+			}
+		}
 		if p.IsCircleCI() {
 			switch {
 			case circle.err != "" && errs[circle.field] == "":

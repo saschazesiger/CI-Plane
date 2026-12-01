@@ -454,6 +454,14 @@ func (s *Service) Check(ctx context.Context, pool model.Pool) api.RelayCheck {
 		out.Problems = append(out.Problems, upper(err.Error())+".")
 	case c.ProjectID != pool.CircleCI.ProjectID || c.OrgID != pool.CircleCI.OrgID:
 		out.Problems = append(out.Problems, "The project on CircleCI is not the one the pool was saved with. Save the pool again.")
+	default:
+		names, err := s.envVars(ctx, token, pool.CircleCI.Project)
+		switch {
+		case err != nil:
+			out.Problems = append(out.Problems, "CircleCI could not be asked about the project's environment variables: "+err.Error()+".")
+		case len(names) > 0:
+			out.Problems = append(out.Problems, upper(envVarsProblem(pool.CircleCI.Project, names))+".")
+		}
 	}
 	return out
 }
@@ -552,6 +560,10 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	case cl.sshRerun():
 		fail(http.StatusForbidden, "a job rerun with SSH gets no runner")
 		return
+	case len(cl.contexts()) > 0:
+		// CI-Plane's config uses no context: a job with one does not run it.
+		fail(http.StatusForbidden, "a job with contexts gets no runner")
+		return
 	}
 	// The pipeline names the runner: CI-Plane noted its id when it
 	// triggered it.
@@ -574,17 +586,13 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		fail(http.StatusServiceUnavailable, "the pool has no CircleCI token; enter one on the Pools page")
 		return
 	}
-	var cfg struct {
-		Source string `json:"source"`
-	}
-	if _, err := s.call(req.Context(), apiToken, http.MethodGet, "/pipeline/"+url.PathEscape(pipelineID)+"/config", nil, &cfg); err != nil {
-		s.logf("circleci: config of pipeline %s: %v", pipelineID, err)
+	if msg, err := s.trusted(req.Context(), apiToken, pool, pipelineID); err != nil {
+		s.logf("circleci: pipeline %s of %s: %v", pipelineID, pool.CircleCI.Project, err)
 		fail(http.StatusServiceUnavailable, "CI-Plane cannot ask CircleCI about this pipeline right now; try again")
 		return
-	}
-	if !sameConfig(cfg.Source) {
-		s.logf("circleci: pipeline %s of %s runs another config", pipelineID, pool.CircleCI.Project)
-		fail(http.StatusForbidden, "only CI-Plane's config may collect runners; replace .circleci/config.yml with the one CI-Plane shows")
+	} else if msg != "" {
+		s.logf("circleci: refused pipeline %s of %s: %s", pipelineID, pool.CircleCI.Project, msg)
+		fail(http.StatusForbidden, msg)
 		return
 	}
 	now := s.now()
@@ -626,6 +634,72 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(map[string]string{"runner": name, "jitconfig": cur.JITConfig, "script": script})
+}
+
+// envVars lists the names of the environment variables of a project.
+func (s *Service) envVars(ctx context.Context, token, project string) ([]string, error) {
+	path, err := projectPath(project)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	q := ""
+	for page := 0; page < 20; page++ {
+		var out struct {
+			Items []struct {
+				Name string `json:"name"`
+			} `json:"items"`
+			Next string `json:"next_page_token"`
+		}
+		if _, err := s.call(ctx, token, http.MethodGet, path+"/envvar"+q, nil, &out); err != nil {
+			return nil, err
+		}
+		for _, it := range out.Items {
+			names = append(names, it.Name)
+		}
+		if out.Next == "" {
+			break
+		}
+		q = "?page-token=" + url.QueryEscape(out.Next)
+	}
+	return names, nil
+}
+
+// envVarsProblem says why the project's environment variables keep it from
+// running runners; "" if it has none.
+func envVarsProblem(project string, names []string) string {
+	if len(names) == 0 {
+		return ""
+	}
+	if len(names) > 5 {
+		names = append(names[:5:5], "...")
+	}
+	return fmt.Sprintf("the CircleCI project %s has environment variables (%s): CircleCI gives them to every job, where they could change what the job does with the runner, so it gets none. Remove them under Project Settings, Environment Variables, or use a project of its own for CI-Plane",
+		project, strings.Join(names, ", "))
+}
+
+// trusted says why a pipeline may not have a runner, "" if it may: whoever
+// may push to the project's repository could change the steps of the job,
+// and whoever may change the project's settings could give it environment
+// variables that change what its shell does. Only CI-Plane's config, as it
+// is and without a setup workflow before it, in a project without
+// environment variables, gets one. An error is one of CircleCI's.
+func (s *Service) trusted(ctx context.Context, token string, pool model.Pool, pipelineID string) (string, error) {
+	var cfg struct {
+		Source      string `json:"source"`
+		SetupConfig string `json:"setup-config"`
+	}
+	if _, err := s.call(ctx, token, http.MethodGet, "/pipeline/"+url.PathEscape(pipelineID)+"/config", nil, &cfg); err != nil {
+		return "", err
+	}
+	if !sameConfig(cfg.Source) || strings.TrimSpace(cfg.SetupConfig) != "" {
+		return "only CI-Plane's config may collect runners; replace .circleci/config.yml with the one CI-Plane shows, and switch off dynamic config", nil
+	}
+	names, err := s.envVars(ctx, token, pool.CircleCI.Project)
+	if err != nil {
+		return "", err
+	}
+	return envVarsProblem(pool.CircleCI.Project, names), nil
 }
 
 // byPipeline finds the runner whose pipeline that is.

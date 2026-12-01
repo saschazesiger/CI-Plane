@@ -59,8 +59,9 @@ So:
 - `/webhook/circleci`, likewise without Access, hands the job of a pipeline of a [pool on CircleCI](pools.md#-circleci)
   its runner. It accepts only an OIDC token of CircleCI (RS256 or ES256 against the keys CircleCI publishes for the
   organisation of the pool's project, issuer, CI-Plane's own address as audience, expiry) of that project, from the
-  pipeline CI-Plane triggered for the runner, not a rerun with SSH, whose config CircleCI reports to be CI-Plane's
-  unchanged, and hands each configuration to one job only.
+  pipeline CI-Plane triggered for the runner, not a rerun with SSH nor a job with a context, whose config CircleCI
+  reports to be CI-Plane's unchanged and without a setup workflow, of a project without environment variables, and
+  hands each configuration to one job only.
 
 ## 🔑 Login and sessions
 

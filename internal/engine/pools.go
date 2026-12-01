@@ -165,25 +165,36 @@ func (e *Engine) fleetOf(workerID int64) Hosts {
 // that cannot be reached never makes the runners of another look gone.
 type anyPool struct{ e *Engine }
 
-func (a anyPool) all() []Hosts {
-	var out []Hosts
-	for _, h := range []Hosts{a.e.Relay, a.e.CircleCI} {
-		if h != nil {
-			out = append(out, h)
-		}
+// all are the providers there are here, with whether each runs the pools
+// of kind model.PoolCircleCI.
+func (a anyPool) all() []poolProvider {
+	var out []poolProvider
+	if a.e.Relay != nil {
+		out = append(out, poolProvider{Hosts: a.e.Relay})
+	}
+	if a.e.CircleCI != nil {
+		out = append(out, poolProvider{Hosts: a.e.CircleCI, circle: true})
 	}
 	return out
+}
+
+type poolProvider struct {
+	Hosts
+	circle bool
 }
 
 func (a anyPool) Start(context.Context, model.Worker, RunnerSpec) error { return errNoRelay }
 
 func (a anyPool) Remove(ctx context.Context, w model.Worker, runner string) error {
+	// Every provider is asked, also when one fails: each removes only what
+	// it started.
+	var first error
 	for _, h := range a.all() {
-		if err := h.Remove(ctx, w, runner); err != nil {
-			return err
+		if err := h.Remove(ctx, w, runner); err != nil && first == nil {
+			first = err
 		}
 	}
-	return nil
+	return first
 }
 
 func (a anyPool) List(ctx context.Context, w model.Worker) ([]Container, error) {
@@ -192,12 +203,44 @@ func (a anyPool) List(ctx context.Context, w model.Worker) ([]Container, error) 
 		return nil, errNoRelay
 	}
 	var out []Container
+	failed := map[bool]bool{} // by whether it is CircleCI
 	for _, h := range all {
 		list, err := h.List(ctx, w)
 		if err != nil {
-			return nil, err
+			failed[h.circle] = true
+			continue
 		}
 		out = append(out, list...)
+	}
+	if len(failed) == len(all) {
+		return nil, errors.New("no provider of pools could be asked")
+	}
+	if len(failed) > 0 {
+		// The runners of a provider that cannot be asked are not gone: they
+		// count as running until it answers again.
+		var runners []model.Runner
+		var pools []model.Pool
+		if err := a.e.st.View(func(tx *store.Tx) error {
+			var err error
+			if runners, err = tx.ActiveRunners(); err != nil {
+				return err
+			}
+			pools, err = tx.Pools()
+			return err
+		}); err != nil {
+			return nil, err
+		}
+		kind := map[int64]string{}
+		for _, p := range pools {
+			kind[p.WorkerID()] = p.Kind
+		}
+		for _, r := range runners {
+			k, ok := kind[r.WorkerID]
+			if !model.IsPool(r.WorkerID) || !ok || !failed[k == model.PoolCircleCI] {
+				continue
+			}
+			out = append(out, Container{Runner: r.Name, Running: true})
+		}
 	}
 	return out, nil
 }

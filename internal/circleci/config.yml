@@ -1,9 +1,9 @@
 # CI-Plane relay for CircleCI: runs one runner of CI-Plane on a machine of
 # CircleCI when CI-Plane sends a GitHub Actions job here. CI-Plane starts a
 # pipeline of this project by itself, one per runner, and hands a runner only
-# to a pipeline it started from exactly this file: keep it as it is. Pushes
-# to the repository start nothing. Each pipeline uses the credits of this
-# project's organisation.
+# to a pipeline it started from exactly this file: keep it as it is, and give
+# the project no environment variables. Pushes to the repository start
+# nothing. Each pipeline uses the credits of this project's organisation.
 version: 2.1
 
 parameters:
@@ -53,12 +53,14 @@ jobs:
             for try in 1 2 3 4 5 6; do
               oidc=$(circleci run oidc get --claims "$(jq -cn --arg u "$url" '{aud: $u}')" 2>/dev/null) || oidc=""
               if [ -n "$oidc" ]; then
-                code=$(curl -sS -o "$answer" -w '%{http_code}' -X POST \
+                code=$(curl -sS --connect-timeout 10 --max-time 60 -o "$answer" -w '%{http_code}' -X POST \
                   -H "Authorization: Bearer $oidc" "$url/webhook/circleci") || code=000
               fi
               case "$code" in
                 200) break ;;
                 000|429|5??) sleep $((try * 5)) ;;
+                # CI-Plane may not have noted the pipeline yet.
+                404) [ "$try" -lt 3 ] || break; sleep 10 ;;
                 *) break ;;
               esac
             done

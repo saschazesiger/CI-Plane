@@ -38,6 +38,14 @@ type claims struct {
 	WorkflowID string          `json:"oidc.circleci.com/workflow-id"`
 	JobID      string          `json:"oidc.circleci.com/job-id"`
 	SSHRerun   json.RawMessage `json:"oidc.circleci.com/ssh-rerun"`
+	ContextIDs json.RawMessage `json:"oidc.circleci.com/context-ids"`
+}
+
+// contexts are the ids of the contexts the job runs with.
+func (c claims) contexts() []string {
+	var ids []string
+	_ = json.Unmarshal(c.ContextIDs, &ids)
+	return ids
 }
 
 // pipeline is the id of the pipeline the token's job belongs to.

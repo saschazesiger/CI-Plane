@@ -1117,3 +1117,49 @@ func TestJobOnCircleCIEndsBeforeThePlanDoes(t *testing.T) {
 		t.Fatalf("runner: %s %q", x.State, x.Error)
 	}
 }
+
+// onlyHosts lists only the runners whose names hold a part, and cannot list
+// at all while down.
+type onlyHosts struct {
+	engine.Hosts
+	part string
+	down bool
+}
+
+func (o *onlyHosts) List(ctx context.Context, w model.Worker) ([]engine.Container, error) {
+	if o.down {
+		return nil, fmt.Errorf("%w: GitHub is down", engine.ErrPassing)
+	}
+	list, err := o.Hosts.List(ctx, w)
+	var out []engine.Container
+	for _, c := range list {
+		if strings.Contains(c.Runner, o.part) {
+			out = append(out, c)
+		}
+	}
+	return out, err
+}
+
+// One provider that cannot be asked does not make its runners look gone,
+// nor keep the runners of the other from being watched.
+func TestPoolProviderDownKeepsItsRunners(t *testing.T) {
+	r := newPoolRig(t)
+	relay := &onlyHosts{Hosts: r.world, part: "-github-"}
+	r.eng.Relay, r.eng.CircleCI = relay, &onlyHosts{Hosts: r.world, part: "-circleci-"}
+	r.pool("GitHub", 1)
+	r.settings(func(s *model.Settings) { s.JobTimeoutSec = 24 * 3600 })
+	id := r.queue("acme/api", 1_000_000)
+	r.run(3)
+	j := r.job(id)
+	if j.State != model.JobRunning {
+		t.Fatalf("job: %s", j.State)
+	}
+	relay.down = true
+	for i := 0; i < 6; i++ {
+		r.advance(30)
+		r.pass(2)
+	}
+	if x := r.runner(j.RunnerID); x.State != model.RunnerBusy {
+		t.Fatalf("judged gone while GitHub could not be asked: %s %q", x.State, x.Error)
+	}
+}

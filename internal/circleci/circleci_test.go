@@ -46,6 +46,8 @@ type fake struct {
 	workflows map[string][]workflow // by pipeline id
 	canceled  []string
 	source    string // the config every pipeline ran
+	setup     string // the setup config before it, if any
+	envVars   []string
 	failWith  int    // status the next trigger answers with
 	n         int
 }
@@ -91,6 +93,12 @@ func (f *fake) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == "GET" && p == "/me":
 		reply(200, map[string]string{"id": "u1", "login": "mia"})
+	case r.Method == "GET" && p == "/project/gh/acme/relay/envvar":
+		items := []map[string]string{}
+		for _, n := range f.envVars {
+			items = append(items, map[string]string{"name": n, "value": "xxxx"})
+		}
+		reply(200, map[string]any{"items": items, "next_page_token": nil})
 	case r.Method == "GET" && p == "/project/gh/acme/relay":
 		reply(200, map[string]any{"id": projectID, "slug": "gh/acme/relay", "organization_id": orgID, "vcs_info": map[string]string{"default_branch": "main"}})
 	case r.Method == "POST" && (p == "/project/gh/acme/relay/pipeline" || p == "/project/circleci/x/y/pipeline/run"):
@@ -115,7 +123,7 @@ func (f *fake) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		reply(200, map[string]any{"items": f.workflows[id], "next_page_token": nil})
 	case r.Method == "GET" && strings.HasPrefix(p, "/pipeline/") && strings.HasSuffix(p, "/config"):
-		reply(200, map[string]string{"source": f.source, "compiled": "x"})
+		reply(200, map[string]string{"source": f.source, "compiled": "x", "setup-config": f.setup})
 	case r.Method == "GET" && strings.HasPrefix(p, "/pipeline/"):
 		reply(200, map[string]any{"id": strings.TrimPrefix(p, "/pipeline/"), "state": "errored", "errors": []map[string]string{{"type": "config", "message": "bad config"}}})
 	case r.Method == "POST" && strings.HasPrefix(p, "/workflow/") && strings.HasSuffix(p, "/cancel"):
@@ -406,6 +414,7 @@ func TestCollectRefusals(t *testing.T) {
 		{"a pipeline CI-Plane did not start", e.fake.token(func(c map[string]any) { c["oidc.circleci.com/pipeline-id"] = "bbbbbbbb-0000-0000-0000-000000000001" }), 404},
 		{"rerun with SSH", e.fake.token(func(c map[string]any) { c["oidc.circleci.com/ssh-rerun"] = true }), 403},
 		{"no job", e.fake.token(func(c map[string]any) { delete(c, "oidc.circleci.com/job-id") }), 401},
+		{"with a context", e.fake.token(func(c map[string]any) { c["oidc.circleci.com/context-ids"] = []string{"ctx1"} }), 403},
 	}
 	for _, c := range cases {
 		if code, out := e.collect(c.token); code != c.code {
@@ -420,6 +429,26 @@ func TestCollectRefusals(t *testing.T) {
 	if code, out := e.collect(e.fake.token(nil)); code != 403 || !strings.Contains(out["error"], "config") {
 		t.Fatalf("changed config: %d %v", code, out)
 	}
+	// A setup workflow that continues with CI-Plane's config ran first.
+	e.fake.mu.Lock()
+	e.fake.source, e.fake.setup = ConfigYAML, "version: 2.1\nsetup: true\n"
+	e.fake.mu.Unlock()
+	if code, out := e.collect(e.fake.token(nil)); code != 403 || !strings.Contains(out["error"], "dynamic config") {
+		t.Fatalf("setup workflow: %d %v", code, out)
+	}
+	// Environment variables of the project reach the job's shell.
+	e.fake.mu.Lock()
+	e.fake.setup, e.fake.envVars = "", []string{"SHELLOPTS", "PS4"}
+	e.fake.mu.Unlock()
+	if code, out := e.collect(e.fake.token(nil)); code != 403 || !strings.Contains(out["error"], "environment variables (SHELLOPTS, PS4)") {
+		t.Fatalf("environment variables: %d %v", code, out)
+	}
+	if got := e.s.Check(ctx, e.pool); len(got.Problems) != 1 || !strings.Contains(got.Problems[0], "environment variables") {
+		t.Fatalf("check with environment variables: %v", got.Problems)
+	}
+	e.fake.mu.Lock()
+	e.fake.envVars = nil
+	e.fake.mu.Unlock()
 	// Line endings of another system are the same config.
 	e.fake.mu.Lock()
 	e.fake.source = strings.ReplaceAll(ConfigYAML, "\n", "\r\n")

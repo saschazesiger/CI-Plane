@@ -144,7 +144,8 @@ sequenceDiagram
 2. **Add the config**: the pool on the **Pools** page shows it; commit it as `.circleci/config.yml` on the default
    branch, unchanged. The file is
    [`internal/circleci/config.yml`](../internal/circleci/config.yml). A push starts nothing: its only workflow runs
-   when CI-Plane names a runner.
+   when CI-Plane names a runner. Give the project **no environment variables** and leave *dynamic config* off: a
+   project with either gets no runners ([Security](#-security)).
 3. **Create a personal API token** on CircleCI (*User Settings → Personal API Tokens*). CI-Plane starts and cancels
    the pipelines with it; it keeps it encrypted and never shows it again.
 4. **Add a pool** on the **Pools** page with the provider *CircleCI*: the project's slug as *Project Settings →
@@ -182,7 +183,9 @@ and the budget is in runner minutes)
   on CircleCI say why.
 - **Security.** The job proves with its OIDC token of CircleCI who it is
   ([Security](#-security)). Whoever may push to the project's repository can change `.circleci/config.yml`, but a
-  pipeline that runs a changed config gets no runner.
+  pipeline that runs a changed config gets no runner; neither does one of a project with environment variables.
+- **Changing the provider or the project** of a pool waits until no runner is on it: its runners are removed where
+  they were started.
 
 ## 🪜 Tiers
 
@@ -434,8 +437,10 @@ issuer of that organisation, the audience and the expiry, and that:
 - it names the pipeline CI-Plane triggered for a runner that waits, by the id CircleCI gave the pipeline when it was
   triggered: a pipeline started by anyone else, or by a push, gets nothing;
 - the job is not a rerun with SSH, into which a person could log in;
-- CircleCI reports the pipeline's config to be CI-Plane's, unchanged: whoever may push to the project's repository
-  cannot change the steps that run the runner;
+- CircleCI reports the pipeline's config to be CI-Plane's, unchanged, with no setup workflow before it: whoever may
+  push to the project's repository cannot change the steps that run the runner;
+- the project has no environment variables, and the job runs with no context: CircleCI hands those to every job,
+  where variables like `SHELLOPTS` or `PATH` could change what its shell does, whatever its config says;
 - only one job collects the runner: a rerun of the workflow is another job and gets nothing.
 
 The configuration never goes to CircleCI as a parameter; the pipeline's parameters show the runner's name, CI-Plane's
