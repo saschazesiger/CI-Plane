@@ -686,13 +686,14 @@ func envVarsProblem(project string, names []string) string {
 // environment variables, gets one. An error is one of CircleCI's.
 func (s *Service) trusted(ctx context.Context, token string, pool model.Pool, pipelineID string) (string, error) {
 	var cfg struct {
-		Source      string `json:"source"`
-		SetupConfig string `json:"setup-config"`
+		Source              string `json:"source"`
+		SetupConfig         string `json:"setup_config"`
+		CompiledSetupConfig string `json:"compiled_setup_config"`
 	}
 	if _, err := s.call(ctx, token, http.MethodGet, "/pipeline/"+url.PathEscape(pipelineID)+"/config", nil, &cfg); err != nil {
 		return "", err
 	}
-	if !sameConfig(cfg.Source) || strings.TrimSpace(cfg.SetupConfig) != "" {
+	if !sameConfig(cfg.Source) || strings.TrimSpace(cfg.SetupConfig) != "" || strings.TrimSpace(cfg.CompiledSetupConfig) != "" {
 		return "only CI-Plane's config may collect runners; replace .circleci/config.yml with the one CI-Plane shows, and switch off dynamic config", nil
 	}
 	names, err := s.envVars(ctx, token, pool.CircleCI.Project)

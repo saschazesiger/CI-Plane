@@ -123,7 +123,7 @@ func (f *fake) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		reply(200, map[string]any{"items": f.workflows[id], "next_page_token": nil})
 	case r.Method == "GET" && strings.HasPrefix(p, "/pipeline/") && strings.HasSuffix(p, "/config"):
-		reply(200, map[string]string{"source": f.source, "compiled": "x", "setup-config": f.setup})
+		reply(200, map[string]string{"source": f.source, "compiled": "x", "setup_config": f.setup, "compiled_setup_config": ""})
 	case r.Method == "GET" && strings.HasPrefix(p, "/pipeline/"):
 		reply(200, map[string]any{"id": strings.TrimPrefix(p, "/pipeline/"), "state": "errored", "errors": []map[string]string{{"type": "config", "message": "bad config"}}})
 	case r.Method == "POST" && strings.HasPrefix(p, "/workflow/") && strings.HasSuffix(p, "/cancel"):
