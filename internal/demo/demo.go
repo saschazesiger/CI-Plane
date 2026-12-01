@@ -228,6 +228,9 @@ var seedAccounts = []seedAccount{
 		{720_003, "acme-labs/mobile", true, true, 2, 2, "Android", []string{"assemble", "unit tests"}},
 		{720_004, "acme-labs/infra", true, false, 0, 0, "Terraform", []string{"plan"}},
 		{720_005, "acme-labs/docs", false, true, 0, 1, "Pages", []string{"build"}},
+		{720_006, "acme-labs/design-system", true, false, 0, 0, "CI", []string{"test"}},
+		{720_007, "acme-labs/handbook", false, false, 0, 0, "Pages", []string{"build"}},
+		{720_008, "acme-labs/data-pipeline", true, false, 0, 0, "CI", []string{"test"}},
 	}},
 	{1012346, "ci-plane-ada-lovelace", "ada-lovelace", "User", 51_200_002, []seedRepo{
 		{730_001, "ada-lovelace/analytical-engine", true, true, 0, 2, "CI", []string{"test", "bench"}},

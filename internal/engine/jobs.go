@@ -93,9 +93,9 @@ func (e *Engine) admit(tx *store.Tx, ev JobEvent) (model.Job, error) {
 	case !acc.Enabled:
 		reason = "the account " + acc.Owner + " is switched off"
 	case !repo.Enabled && !repo.Private:
-		reason = "the repository is public and switched off; public repositories take jobs only after you switch them on under Repositories"
+		reason = "the repository is public and not activated; public repositories should not use CI-Plane, see Security in the documentation"
 	case !repo.Enabled:
-		reason = "the repository is switched off"
+		reason = "the repository is not activated; activate it under Repositories with \"Activate new repository\""
 	}
 	if reason != "" {
 		job.State, job.Reason = model.JobIgnored, reason

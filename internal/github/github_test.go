@@ -583,14 +583,14 @@ func TestInstallationEvents(t *testing.T) {
 	if a := e.account(1); a.InstallationID != 88 {
 		t.Fatalf("installation %d", a.InstallationID)
 	}
-	if r := e.repos(1); len(r) != 2 || !r[0].Enabled {
-		t.Fatalf("repos %+v", r)
+	if r := e.repos(1); len(r) != 2 || r[0].Enabled || r[1].Enabled {
+		t.Fatalf("new repositories are not activated: %+v", r)
 	}
 
 	// The user's choice survives later events.
 	e.st.Tx(func(tx *store.Tx) error {
 		r, _ := tx.Repo(1)
-		r.Enabled, r.MaxParallel = false, 3
+		r.Enabled, r.MaxParallel = true, 3
 		return tx.SaveRepo(r)
 	})
 	post("installation_repositories", "i2", map[string]any{"action": "added", "installation": inst,
@@ -598,7 +598,7 @@ func TestInstallationEvents(t *testing.T) {
 	post("installation_repositories", "i3", map[string]any{"action": "removed", "installation": inst,
 		"repositories_added": []ghRepo{}, "repositories_removed": []ghRepo{{ID: 2, FullName: "acme/b"}}})
 	r := e.repos(1)
-	if len(r) != 2 || r[0].FullName != "acme/a-renamed" || r[0].Enabled || r[0].MaxParallel != 3 || r[1].ID != 3 {
+	if len(r) != 2 || r[0].FullName != "acme/a-renamed" || !r[0].Enabled || r[0].MaxParallel != 3 || r[1].ID != 3 || r[1].Enabled {
 		t.Fatalf("repos %+v", r)
 	}
 

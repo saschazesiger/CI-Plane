@@ -273,7 +273,7 @@ func (g *GitHub) Sync(ctx context.Context, accountID int64) error {
 			return err
 		}
 		for i, name := range []string{"service", "website"} {
-			if err := tx.UpsertRepo(model.Repo{ID: accountID*10 + int64(i), AccountID: accountID, FullName: a.Owner + "/" + name, Private: true, Enabled: true}); err != nil {
+			if err := tx.UpsertRepo(model.Repo{ID: accountID*10 + int64(i), AccountID: accountID, FullName: a.Owner + "/" + name, Private: true}); err != nil {
 				return err
 			}
 		}

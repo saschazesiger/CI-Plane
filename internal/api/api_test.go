@@ -120,6 +120,7 @@ func (g *fakeGitHub) Sync(ctx context.Context, id int64) error {
 func (g *fakeGitHub) Remove(ctx context.Context, id int64) (string, error) {
 	return "https://github.com/settings/apps/x", g.st.Tx(func(tx *store.Tx) error { return tx.DeleteAccount(id) })
 }
+
 // webhookURL is the address SetPublicURL was last given.
 func (g *fakeGitHub) webhookURL() string {
 	g.mu.Lock()

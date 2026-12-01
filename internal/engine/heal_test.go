@@ -406,8 +406,9 @@ func TestJobsOfAnUninstalledAppWaitAndExpire(t *testing.T) {
 	}
 }
 
-// A public repository takes no jobs until it is switched on.
-func TestPublicRepositoryIsOffByDefault(t *testing.T) {
+// A repository takes no jobs until it is activated; the reason of a public
+// one says why it should stay off.
+func TestNewRepositoryIsOffUntilActivated(t *testing.T) {
 	r := newRig(t)
 	r.worker("alpha", 1)
 	ev := engine.JobEvent{Action: "queued", ID: 9001, RunID: 9001, AccountID: orgID, RepoID: 77, Repo: "acme/open", Name: "build",
@@ -418,8 +419,21 @@ func TestPublicRepositoryIsOffByDefault(t *testing.T) {
 	}
 	ev.ID, ev.RepoID, ev.Repo, ev.Private = 9002, 78, "acme/closed", true
 	must(t, r.eng.HandleJob(ev))
-	if j := r.job(9002); j.State != model.JobQueued {
+	if j := r.job(9002); j.State != model.JobIgnored || !strings.Contains(j.Reason, "not activated") {
 		t.Fatalf("job of a new private repository: %s %q", j.State, j.Reason)
+	}
+	must(t, r.st.Tx(func(tx *store.Tx) error {
+		p, err := tx.Repo(78)
+		if err != nil {
+			return err
+		}
+		p.Enabled = true
+		return tx.SaveRepo(p)
+	}))
+	ev.ID = 9003
+	must(t, r.eng.HandleJob(ev))
+	if j := r.job(9003); j.State != model.JobQueued {
+		t.Fatalf("job of an activated repository: %s %q", j.State, j.Reason)
 	}
 }
 

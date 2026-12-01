@@ -227,8 +227,8 @@ func TestOpenUpgradesAnOlderDatabase(t *testing.T) {
 	}
 }
 
-// A repository that becomes public stops taking jobs until it is switched
-// on again; every other choice of the user survives a refresh.
+// A new repository is off; one that becomes public stops taking jobs until
+// it is activated again; every other choice of the user survives a refresh.
 func TestRepoThatBecomesPublicIsSwitchedOff(t *testing.T) {
 	st, err := Open("")
 	if err != nil {
@@ -252,8 +252,15 @@ func TestRepoThatBecomesPublicIsSwitchedOff(t *testing.T) {
 		}
 	}
 	up(true)
+	if get().Enabled {
+		t.Fatal("a new private repository is on")
+	}
+	if err := st.Tx(func(tx *Tx) error { p := get2(tx); p.Enabled = true; return tx.SaveRepo(p) }); err != nil {
+		t.Fatal(err)
+	}
+	up(true)
 	if !get().Enabled {
-		t.Fatal("a new private repository is off")
+		t.Fatal("the user's choice for a private repository was undone")
 	}
 	up(false)
 	if p := get(); p.Enabled || p.Private {

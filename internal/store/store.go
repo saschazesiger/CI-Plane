@@ -376,8 +376,8 @@ func scanRepo(r interface{ Scan(...any) error }) (model.Repo, error) {
 
 // UpsertRepo adds a repository or refreshes its name and visibility; the
 // user's choices (enabled, limit) are kept, with one exception: a
-// repository that was private and is public now is switched off, like any
-// public repository that is new (see model.Repo.Enabled).
+// repository that was private and is public now is switched off, as if it
+// had never been activated (see model.NewRepo).
 func (t *Tx) UpsertRepo(p model.Repo) error {
 	_, err := t.q.Exec(`INSERT INTO repos(`+repoCols+`) VALUES(?,?,?,?,?,?,?)
 	  ON CONFLICT(id) DO UPDATE SET account_id=excluded.account_id, full_name=excluded.full_name,

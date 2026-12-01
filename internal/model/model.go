@@ -116,12 +116,13 @@ type Repo struct {
 	LastJobAt   int64  `json:"lastJobAt"`
 }
 
-// NewRepo is a repository seen for the first time. A private one takes jobs
-// at once. A public one is off until it is switched on: anyone can open a
-// pull request against it, and its workflows would then run that person's
-// code on the workers.
+// NewRepo is a repository seen for the first time. It takes no jobs until
+// someone activates it under Repositories: an app installed on all
+// repositories of an account should not hand the workers every one of
+// them, and a public one least of all (anyone can open a pull request
+// against it, and its workflows would then run that person's code).
 func NewRepo(id, accountID int64, fullName string, private bool) Repo {
-	return Repo{ID: id, AccountID: accountID, FullName: fullName, Private: private, Enabled: private}
+	return Repo{ID: id, AccountID: accountID, FullName: fullName, Private: private}
 }
 
 // Worker is a host that runs runners.
