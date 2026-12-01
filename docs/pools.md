@@ -164,8 +164,11 @@ sequenceDiagram
    ([above](#-set-up-a-pool)); it may be empty. Its organisation on CircleCI must be connected to GitHub through
    GitHub OAuth (slugs like `gh/acme/...`), as a CircleCI organisation of a GitHub account is by default.
 2. **Add a pool** on the **Pools** page: choose CircleCI and the repository. The first time, enter a personal API
-   token of CircleCI (*User Settings → Personal API Tokens*): it is kept, encrypted, for every pool on CircleCI, and
-   shown as *CircleCI: connected as …* on the Pools page.
+   token of CircleCI (*User Settings → Personal API Tokens*): it becomes an **account of CircleCI**, kept encrypted
+   and listed under **CircleCI accounts** on the Pools page with the organisations on CircleCI it sees. There can be
+   several, one per person of CircleCI, for example yours and a colleague's whose organisation has credits of its
+   own. A pool uses the account that sees the organisation of its repository (`gh/<owner>`), or the first one; the
+   dialog lets you choose another. An account that pools use cannot be removed.
 3. CI-Plane commits its config as `.circleci/config.yml` to the repository
    ([`internal/circleci/config.yml`](../internal/circleci/config.yml)), sets the repository up as a project on
    CircleCI, and reads the project's ids. A repository with a CircleCI config of its own is left as it is: use one of
