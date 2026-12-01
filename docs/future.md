@@ -17,8 +17,8 @@ and another way for the machine to prove who it is when it collects the runner. 
 
 ### CircleCI ✅
 
-Built in: see [Pools on CircleCI](pools.md#-circleci). Its tests cover it against a simulated CircleCI only; the first
-pool on a real CircleCI project is its first real test.
+Built in: see [Pools on CircleCI](pools.md#-circleci). Its tests cover it against a simulated CircleCI; a test run
+by hand (`internal/circleci/live_test.go`) runs a GitHub Actions job on a machine of a real CircleCI project.
 
 ### Travis CI 📝 (not recommended)
 
