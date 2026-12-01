@@ -96,7 +96,7 @@ The reason a job waits is shown in the job list and its timeline.
 | *No worker has 4 free CPUs and 8 GB right now; the job starts when one does* | Normal under load: the workers are busy, with jobs or with other work, or their memory is set aside for other jobs or used right now. The side sheet of a worker shows what takes its CPUs. Add workers, or use smaller sizes. |
 | *Waiting: GitHub does not register runners for … right now (…)* | GitHub refused the last runner; the text in brackets says why (suspended app, outage, rate limit). CI-Plane tries again by itself, at the latest after five minutes. |
 | *Waiting: the GitHub App of … is not installed on the account any more* | Install the app again from the **Repositories** page. |
-| *Ignored: the repository is public and switched off* | Public repositories take jobs only after you switch them on under **Repositories**. Re-run the job afterwards. |
+| *Ignored: the repository is public and not activated* | Public repositories should not use CI-Plane ([Security](security.md)). If you still want to, activate it under **Repositories** with **Activate new repository**, then re-run the job. |
 | *GitHub does not run the job again yet: the GitHub App may not re-run jobs* | Give the app *Actions: Read and write*, see [GitHub](github.md#-the-github-app). CI-Plane keeps asking for six hours. |
 | *Could not give the runners the CPU priority … on this worker* | The worker's CPU priority needs systemd and the right to start privileged containers. Check `systemctl --version` and `docker info` on the server, or set the worker's CPU priority to *normal*. |
 | *Waiting: … is limited to N parallel jobs* | Raise the limit on **Repositories** (0 means none). |
@@ -113,7 +113,8 @@ The reason a job waits is shown in the job list and its timeline.
 |---|---|
 | *unknown label "…" in runs-on* | Use only `self-hosted`, `linux`, `x64`, `ci-plane` and one size. |
 | *runs-on names two sizes: … and …* | Keep one. |
-| *the repository is switched off* / *the account … is switched off* | Switch it on, then re-run the job. |
+| *the repository is not activated* | Activate it under **Repositories** with **Activate new repository**, then re-run the job. |
+| *the account … is switched off* | Switch it on, then re-run the job. |
 
 | Timeline says | Meaning |
 |---|---|

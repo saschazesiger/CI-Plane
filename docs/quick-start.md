@@ -69,7 +69,8 @@ When the step shows **The tunnel is up**, choose **Next: GitHub**.
 1. Choose **My personal account** or **An organisation** (you must be an owner; enter its name as in its address).
 2. Choose **Continue on GitHub**. GitHub shows the app CI-Plane prepared. Choose **Create GitHub App**.
 3. GitHub asks where to install it. Choose the repositories whose jobs CI-Plane should run, then **Install**.
-4. GitHub sends you back; the step lists the connected repositories.
+4. GitHub sends you back; the step lists the connected repositories. None of them takes jobs yet: activate the ones
+   that should use CI-Plane under **Repositories** with **Activate new repository**.
 
 Each account or organisation gets an app of its own; add more later under **Repositories**. What the app may do:
 [GitHub](github.md#-the-github-app).

@@ -292,6 +292,20 @@ func (s *Server) alerts(sn *snapshot, workers []workerView, tunnel TunnelStatus)
 			add(alert{Key: fmt.Sprintf("a%d-install", a.ID), Level: "warning", Title: "The GitHub App of " + a.Owner + " is not installed",
 				Text: "It was created, but no repository uses it yet, so no jobs arrive from " + a.Owner + ". Install it on the repositories that should use CI-Plane.", Action: l})
 		} else if s.d.GitHub != nil && a.Enabled {
+			seen, active := 0, 0
+			for _, p := range sn.repos {
+				if p.AccountID == a.ID {
+					seen++
+					if p.Enabled {
+						active++
+					}
+				}
+			}
+			if seen > 0 && active == 0 {
+				add(alert{Key: fmt.Sprintf("a%d-inactive", a.ID), Level: "info", Title: "No repository of " + a.Owner + " is active",
+					Text:   "CI-Plane runs only the jobs of repositories you activate. Activate the ones that should use CI-Plane.",
+					Action: &link{Label: "Activate a repository", Href: "#/repositories"}})
+			}
 			if h := s.d.GitHub.Health(a.ID); h.LastError != "" {
 				add(alert{Key: fmt.Sprintf("a%d-error", a.ID), Level: "warning", Title: "GitHub reports a problem for " + a.Owner, Text: h.LastError,
 					Action: &link{Label: "Open repositories", Href: "#/repositories"}})

@@ -58,7 +58,7 @@ sequenceDiagram
 
 1. **Queued.** A job is handled when its `runs-on` contains `ci-plane` and every other label is known
    (`self-hosted`, `linux`, `x64`, at most one size). A job with the `ci-plane` label that does not fit, or whose
-   repository or account is switched off, is shown as *ignored* with the reason. Jobs for other runners are not
+   repository is not activated or whose account is switched off, is shown as *ignored* with the reason. Jobs for other runners are not
    stored at all.
 2. **Placed.** The scheduler picks a worker or a pool ([below](#-choosing-a-worker)) and stores a runner for the
    job. Only this intent is written; nothing has happened on the worker yet.

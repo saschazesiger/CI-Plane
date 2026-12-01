@@ -135,7 +135,7 @@ Disk is not limited per job. A worker under the free-disk threshold takes no job
 
 - Run CI-Plane on a machine only admins can reach, and bind port 8080 to the interface you use.
 - Prefer an organisation over a personal account: the app then needs no *Administration* permission on repositories.
-- Switch off repositories you do not need, and remove the app from repositories on GitHub that should never use it.
+- Activate only the repositories that need CI-Plane, and remove the app from repositories on GitHub that should never use it.
 - Keep `CI_PLANE_SECRET_KEY` outside the data volume and its backups.
 - Use dedicated workers. Do not run other services on them that jobs must not reach.
 - Keep Docker on the workers and the CI-Plane image up to date.

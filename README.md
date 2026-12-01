@@ -96,7 +96,7 @@ The [quick start guide](docs/quick-start.md) walks through every click.
 <td width="50%"><img src="docs/images/workers.png" alt="The workers page: tier 1 with three servers, tier 2 with two, each with live CPU, memory and disk meters, a status and an on switch"><br>🪜 <b>Workers by tier</b>: drag to reorder, switch off, drain, live meters.</td>
 </tr>
 <tr>
-<td><img src="docs/images/repositories.png" alt="The repositories page: an organisation with its repositories, the number of running jobs, the last job, a limit of parallel jobs and a switch per repository"><br>📦 <b>Repositories</b>: switch each on or off, limit parallel jobs per repository or account.</td>
+<td><img src="docs/images/repositories.png" alt="The repositories page: an organisation with its repositories, the number of running jobs, the last job, a limit of parallel jobs and a switch per repository"><br>📦 <b>Repositories</b>: activate the ones that should use CI-Plane, limit parallel jobs per repository or account.</td>
 <td><img src="docs/images/settings.png" alt="The settings page with the sizes table and the runner image"><br>🔧 <b>Settings</b>: sizes, runner image, timeouts, the tunnel and the password.</td>
 </tr>
 </table>

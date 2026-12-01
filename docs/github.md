@@ -135,10 +135,12 @@ Build it, push it to a registry the workers can reach, and enter it under **Sett
 
 On the **Repositories** page:
 
-- **On/off** per repository and per account. Jobs of a switched-off repository or account are *ignored*.
-- **Public repositories are off** until you switch them on, and a repository that turns from private to public is
-  switched off. Anyone can open a pull request against a public repository, and its workflows would run that
-  person's code on your workers; see [Security](security.md).
+- **Only activated repositories take jobs.** A repository the app sees is not active until you choose it with
+  **Activate new repository** on its account; the page lists only the active ones, each with **Deactivate**. Jobs of
+  a repository that is not active, or of a switched-off account, are *ignored*.
+- **Public repositories should not use CI-Plane.** The dialog warns before it activates one, and a repository that
+  turns from private to public is deactivated. Anyone can open a pull request against a public repository, and its
+  workflows would run that person's code on your workers; see [Security](security.md).
 - **Parallel jobs** per repository and per account (0 means no limit). Jobs over the limit wait with
   *"Waiting: acme-labs/web is limited to 2 parallel jobs"*.
 

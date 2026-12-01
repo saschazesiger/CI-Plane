@@ -102,7 +102,11 @@ function githubHtml(d) {
       `<a class="ds-btn ds-btn--text ds-sm" href="${esc(a.installUrl)}">Install on GitHub${icon('external', 16)}</a>`);
   }
   if (installed.length && !gh.adding) {
-    html += alertHtml('success', 'GitHub is connected', `${plural(installed.length, 'account')} with ${plural(installed.reduce((n, a) => n + a.repos.length, 0), 'repository', 'repositories')}.`) +
+    const active = installed.reduce((n, a) => n + a.repos.filter((p) => p.enabled).length, 0);
+    html += alertHtml('success', 'GitHub is connected', `${plural(installed.length, 'account')} with ${plural(installed.reduce((n, a) => n + a.repos.length, 0), 'repository', 'repositories')}, ${active} of them active.`) +
+      (active ? '' : alertHtml('', 'Activate the repositories that should use CI-Plane',
+        'A repository takes no jobs until you activate it under Repositories, with "Activate new repository". You can do that now or after the next steps.',
+        '<a class="ds-btn ds-btn--text ds-sm" href="#/repositories">Open Repositories</a>')) +
       `<ul class="ds-list" aria-label="Connected accounts">${installed.map((a) => `<li class="ds-list__item" data-ds-key="a${a.id}">${icon(a.ownerType === 'Organization' ? 'building' : 'user', 20, 'ds-list__icon')}` +
         `<span class="ds-list__text"><span class="ds-list__title">${esc(a.owner)}</span><span class="ds-list__meta">${esc(a.repos.map((p) => p.fullName).join(', ') || 'no repository yet')}</span></span></li>`).join('')}</ul>` +
       '<div class="cp-row"><button class="ds-btn" type="button" data-act="gh-add">Add another account or organisation</button></div>';
@@ -353,9 +357,9 @@ function tryHtml(d) {
       `<ul class="ds-list ds-list--interactive" id="try-jobs" aria-label="Latest jobs">${jobs.slice(0, 3).map((j) => `<li class="ds-list__item" data-ds-key="j${j.id}">` +
         `${icon('play', 20, 'ds-list__icon')}<span class="ds-list__text"><span class="ds-list__title"><a class="ds-list__action" href="#/jobs?open=${j.id}">${esc(j.name)}</a></span>` +
         `<span class="ds-list__meta">${esc(j.repo)} · ${ago(j.queuedAt)}</span></span>${jobChip(j)}</li>`).join('')}</ul>`
-    : `<div class="ds-loading" role="status"><span class="ds-loader ds-sm" aria-hidden="true"></span>Waiting for the first job. Push a commit with this workflow to a connected repository; the job shows up here within seconds.</div>`;
+    : `<div class="ds-loading" role="status"><span class="ds-loader ds-sm" aria-hidden="true"></span>Waiting for the first job. Push a commit with this workflow to a repository you activated under Repositories; the job shows up here within seconds.</div>`;
   return '<h2 class="ds-card__title">Run your first job</h2>' +
-    `<p class="ds-muted">Use this runs-on line in a workflow of a connected repository. Jobs without the label ${esc(set.baseLabel)} stay on GitHub's own runners.</p>` +
+    `<p class="ds-muted">Use this runs-on line in a workflow of a repository you activated under Repositories. Jobs without the label ${esc(set.baseLabel)} stay on GitHub's own runners.</p>` +
     codeWithCopy('snippet', snippet(set), 'Example workflow') +
     '<h3 class="ds-card__subtitle">Sizes</h3>' +
     '<p class="ds-muted">A job is standard. Add the label <code>large</code> to runs-on for a job that needs more: it starts where that many CPUs are free and has that much memory set aside. You can change both under Settings.</p>' +
@@ -619,7 +623,7 @@ export const githubView = {
         const r = await api.post('/api/github/installed', { installationId: Number(params.get('installation_id')) || 0 });
         const repos = r.accounts.reduce((n, a) => n + a.repos.length, 0);
         if (returnTarget() === '#/pools') toast('The account for runners is connected. Add a pool with its repository.');
-        else toast(`GitHub is connected: ${plural(repos, 'repository', 'repositories')}.`);
+        else toast(`GitHub is connected: ${plural(repos, 'repository', 'repositories')}. Activate the ones whose jobs CI-Plane should run.`);
         ctx.go(returnTarget(), { replace: true });
       } catch (error) {
         fail(error);
