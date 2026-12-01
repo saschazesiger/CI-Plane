@@ -728,3 +728,60 @@ func (s *Service) byPipeline(id string) (string, pending, bool) {
 	}
 	return "", pending{}, false
 }
+
+// workflowName is the workflow of CI-Plane's config: its runs are the
+// pool's pipelines.
+const workflowName = "ci-plane-relay"
+
+var _ engine.Billing = (*Service)(nil)
+
+// PoolUsage implements engine.Billing: the credits CircleCI counts for the
+// runs of CI-Plane's workflow in the pool's project in a month (UTC), from
+// its Insights. They show a run once it has ended.
+func (s *Service) PoolUsage(ctx context.Context, p model.Pool, year int, month time.Month) (model.PoolUsage, error) {
+	u := model.PoolUsage{Month: fmt.Sprintf("%04d-%02d", year, int(month))}
+	path, err := projectPath(p.CircleCI.Project)
+	if err != nil {
+		return u, err
+	}
+	token, err := s.token(p.ID)
+	if err != nil {
+		return u, err
+	}
+	from := time.Date(year, month, 1, 0, 0, 0, 0, time.UTC)
+	to := from.AddDate(0, 1, 0)
+	if now := s.now().UTC(); now.Before(to) {
+		to = now
+	}
+	q := url.Values{"all-branches": {"true"}, "start-date": {from.Format(time.RFC3339)}, "end-date": {to.Format(time.RFC3339)}}
+	base := "/insights/" + strings.TrimPrefix(path, "/project/") + "/workflows/" + workflowName
+	for page := 0; page < 100; page++ {
+		var out struct {
+			Items []struct {
+				Duration    float64 `json:"duration"` // seconds
+				CreatedAt   string  `json:"created_at"`
+				CreditsUsed float64 `json:"credits_used"`
+			} `json:"items"`
+			Next string `json:"next_page_token"`
+		}
+		if _, err := s.call(ctx, token, http.MethodGet, base+"?"+q.Encode(), nil, &out); err != nil {
+			if statusOf(err) == http.StatusNotFound {
+				return u, nil // no run of the workflow yet
+			}
+			return u, fmt.Errorf("CircleCI did not say the credits of %s: %w", p.CircleCI.Project, err)
+		}
+		for _, it := range out.Items {
+			t, err := time.Parse(time.RFC3339, it.CreatedAt)
+			if err != nil || t.Before(from) || !t.Before(from.AddDate(0, 1, 0)) {
+				continue
+			}
+			u.Credits += it.CreditsUsed
+			u.Minutes += it.Duration / 60
+		}
+		if out.Next == "" {
+			return u, nil
+		}
+		q.Set("page-token", out.Next)
+	}
+	return u, fmt.Errorf("the project %s has too many runs this month for CI-Plane to count", p.CircleCI.Project)
+}

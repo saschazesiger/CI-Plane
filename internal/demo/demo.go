@@ -78,6 +78,7 @@ func New(opts Options) (*Demo, error) {
 	d.Engine.Relay = poolHosts{d.World}
 	d.Engine.CircleCI = poolHosts{d.World}
 	d.Engine.Billing = d.World
+	d.Engine.CircleCIBilling = d.World
 	d.Relay = &Relay{}
 	d.CircleCI = &CircleCI{}
 	d.Workers = &Workers{d: d}

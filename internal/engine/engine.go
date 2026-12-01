@@ -233,6 +233,9 @@ type Engine struct {
 	// Billing, if set, reads what GitHub bills for the pools of
 	// GitHub-hosted runners. Set it before Run.
 	Billing Billing
+	// CircleCIBilling, if set, reads the credits CircleCI counts for the
+	// pools on CircleCI. Set it before Run.
+	CircleCIBilling Billing
 
 	now  func() int64
 	kick chan struct{}

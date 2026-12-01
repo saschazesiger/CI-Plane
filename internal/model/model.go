@@ -498,6 +498,14 @@ func (p Pool) RunNoun() string {
 	return "run of the relay workflow"
 }
 
+// Counter names who counts the pool's usage, for messages.
+func (p Pool) Counter() string {
+	if p.IsCircleCI() {
+		return "CircleCI"
+	}
+	return "GitHub"
+}
+
 // Runs says where the person sees what happened to the runs of the pool.
 func (p Pool) Runs() string {
 	if p.IsCircleCI() {
@@ -549,6 +557,9 @@ type Pool struct {
 	// BudgetUSD is how many US dollars the pool may cost per month under
 	// BudgetDollars, as GitHub bills them.
 	BudgetUSD int `json:"budgetUsd"`
+	// BudgetCredits is how many credits of CircleCI the pool may use per
+	// month under BudgetCredits, like the 30,000 of the Free plan.
+	BudgetCredits int `json:"budgetCredits"`
 	// Enterprise is the slug of the enterprise the relay repository's
 	// organisation belongs to, for BudgetGitHub: such an organisation has
 	// its budgets there. Empty: the budgets of the organisation itself.
@@ -578,11 +589,14 @@ const (
 	BudgetDollars = "dollars" // US dollars billed for the relay repository's Actions minutes
 	BudgetFree    = "free"    // only the minutes included in the owner's plan: stop once anything is billed
 	BudgetGitHub  = "github"  // the budgets set on GitHub that stop usage
+	// BudgetCredits is CircleCI's credits, for pools on CircleCI: what
+	// CircleCI counts for the pipelines of the pool's project.
+	BudgetCredits = "credits"
 )
 
 // ValidBudgetKind reports whether k is one of the budget kinds.
 func ValidBudgetKind(k string) bool {
-	return k == BudgetMinutes || k == BudgetDollars || k == BudgetFree || k == BudgetGitHub
+	return k == BudgetMinutes || k == BudgetDollars || k == BudgetFree || k == BudgetGitHub || k == BudgetCredits
 }
 
 // Budget is the kind of the pool's budget, BudgetMinutes for pools of
@@ -594,8 +608,9 @@ func (p Pool) Budget() string {
 	return p.BudgetKind
 }
 
-// UsesBilling reports whether the pool's budget rests on GitHub's billing,
-// so that it takes no jobs while CI-Plane cannot read it.
+// UsesBilling reports whether the pool's budget rests on what its provider
+// counts (GitHub's billing, CircleCI's credits), so that it takes no jobs
+// while CI-Plane cannot read it.
 func (p Pool) UsesBilling() bool { return p.Budget() != BudgetMinutes }
 
 // PoolUsage is GitHub's account of the Actions minutes of a pool in one
@@ -630,6 +645,14 @@ type PoolUsage struct {
 	// Budgets are the budgets on GitHub that cover the relay repository's
 	// Actions minutes; read only for BudgetGitHub.
 	Budgets []GitHubBudget `json:"budgets"`
+	// Of a pool on CircleCI: the credits CircleCI counts for the pipelines
+	// of its project this month (Minutes are their minutes), the credits a
+	// minute cost in the latest reading that had any, this month or before,
+	// and the runner time CI-Plane had counted for the pool's runners that
+	// had ended when it was read, which CircleCI's credits already cover.
+	Credits    float64 `json:"credits"`
+	CreditRate float64 `json:"creditRate"`
+	OwnSec     int64   `json:"ownSec"`
 	// Error says why the last reading failed, and since when readings fail;
 	// the numbers above are those of the last one that worked.
 	Error        string `json:"error"`

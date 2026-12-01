@@ -309,6 +309,29 @@ func PoolSpent(p model.Pool, runners []model.Runner, now int64) float64 {
 	return spent
 }
 
+// defaultCreditRate is what a minute on CircleCI costs before CircleCI has
+// counted any: that of the resource class large, more than medium.
+const defaultCreditRate = 20
+
+// PoolCredits is how many credits of CircleCI a pool on CircleCI has used
+// this month: what CircleCI counts for the pipelines of its project, and,
+// for the runner time CI-Plane counted since that reading, its credits at
+// the rate of the latest reading (the runners still running when CircleCI
+// was read are in neither, so they are counted here: better a little early
+// than a little late).
+func PoolCredits(p model.Pool, runners []model.Runner, now int64) float64 {
+	u := p.Usage
+	rate := u.CreditRate
+	if rate <= 0 {
+		rate = defaultCreditRate
+	}
+	own := poolUsedSec(p, runners, now)
+	if u.Month != monthOf(now) || u.At == 0 {
+		return float64(own) / 60 * rate
+	}
+	return u.Credits + float64(max(own-u.OwnSec, 0))/60*rate
+}
+
 // PoolBudget says why the budget of a pool lets it take no jobs now, or ""
 // if it does. A budget that rests on GitHub's billing also stops the pool
 // while CI-Plane has no recent reading of it: better a pool that waits
@@ -320,12 +343,16 @@ func PoolBudget(p model.Pool, runners []model.Runner, now int64) string {
 		if u.Error != "" {
 			why = "CI-Plane cannot read it: " + strings.TrimRight(u.Error, ".")
 		}
-		return fmt.Sprintf("%s waits for its usage from GitHub, as its budget rests on it; %s", p.Name, why)
+		return fmt.Sprintf("%s waits for its usage from %s, as its budget rests on it; %s", p.Name, p.Counter(), why)
 	}
 	switch p.Budget() {
 	case model.BudgetMinutes:
 		if p.BudgetMin > 0 && PoolMinutes(p, runners, now) >= float64(p.BudgetMin) {
 			return fmt.Sprintf("%s has used its %s of this month", p.Name, count(p.BudgetMin, "minute"))
+		}
+	case model.BudgetCredits:
+		if used := PoolCredits(p, runners, now); used >= float64(p.BudgetCredits) {
+			return fmt.Sprintf("%s has used %s of its %s credits of CircleCI this month", p.Name, thousands(int(used)), thousands(p.BudgetCredits))
 		}
 	case model.BudgetDollars:
 		if spent := PoolSpent(p, runners, now); spent >= float64(p.BudgetUSD) {
@@ -419,19 +446,23 @@ func dollars(v float64) string {
 // begins a month. A reading is only shown and compared: nothing on GitHub
 // changes, so it needs no intent.
 func (e *Engine) readUsage(ctx context.Context, s *snapshot) {
-	if e.Billing == nil {
-		return
-	}
 	month := monthOf(s.now)
 	repos := map[string]int{}
 	for _, p := range s.pools {
 		repos[strings.ToLower(p.Repo)]++
 	}
 	for _, p := range s.pools {
-		if p.Kind != model.PoolGitHub || (p.AccountID == 0 && !p.UsesBilling()) {
+		billing := e.Billing
+		switch {
+		case p.IsCircleCI():
+			billing = e.CircleCIBilling
+		case p.Kind != model.PoolGitHub || (p.AccountID == 0 && !p.UsesBilling()):
 			continue
 		}
-		if repos[strings.ToLower(p.Repo)] > 1 && !p.UsesBilling() {
+		if billing == nil {
+			continue
+		}
+		if !p.IsCircleCI() && repos[strings.ToLower(p.Repo)] > 1 && !p.UsesBilling() {
 			// GitHub's numbers are those of the repository: with two pools
 			// in it, each would count the other's minutes too.
 			if !dropped(p.Usage) {
@@ -441,7 +472,7 @@ func (e *Engine) readUsage(ctx context.Context, s *snapshot) {
 		}
 		// The key changes with what the reading depends on, so that a
 		// changed pool and a new month are read at once.
-		base := fmt.Sprintf("usage:%d:%d:%s:%s:%s:%s", p.ID, p.AccountID, p.Repo, p.Budget(), p.Enterprise, month)
+		base := fmt.Sprintf("usage:%d:%d:%s:%s:%s:%s:%s", p.ID, p.AccountID, p.Repo, p.Budget(), p.Enterprise, p.CircleCI.Project, month)
 		key, fresh := base, dropped(p.Usage)
 		if fresh {
 			key += ":new" // the reading was dropped, as when a token was entered
@@ -449,7 +480,7 @@ func (e *Engine) readUsage(ctx context.Context, s *snapshot) {
 		e.spawn(ctx, key, time.Minute, func(ctx context.Context) time.Duration {
 			at := e.now()
 			t := time.UnixMilli(at).UTC()
-			u, err := e.Billing.PoolUsage(ctx, p, t.Year(), t.Month())
+			u, err := billing.PoolUsage(ctx, p, t.Year(), t.Month())
 			e.saveUsage(p, u, err, at)
 			next := usageEvery
 			if err != nil && p.UsesBilling() {
@@ -496,7 +527,8 @@ func (e *Engine) saveUsage(read model.Pool, u model.PoolUsage, readErr error, at
 		if err != nil {
 			return ignoreMissing(err)
 		}
-		if p.AccountID != read.AccountID || p.Repo != read.Repo || p.Budget() != read.Budget() || p.Enterprise != read.Enterprise {
+		if p.AccountID != read.AccountID || p.Repo != read.Repo || p.Budget() != read.Budget() || p.Enterprise != read.Enterprise ||
+			p.Kind != read.Kind || p.CircleCI.Project != read.CircleCI.Project {
 			return nil
 		}
 		// A reading that began before a newer one, or before the person
@@ -516,8 +548,8 @@ func (e *Engine) saveUsage(read model.Pool, u model.PoolUsage, readErr error, at
 		}
 		if readErr != nil {
 			if p.Usage.Error == "" && p.UsesBilling() {
-				event(tx, model.LevelWarn, "pool.usage", fmt.Sprintf("CI-Plane cannot read the usage of %s from GitHub: %s. "+
-					"Its budget rests on it, so it takes no jobs once the last reading is %s old", p.Name, strings.TrimRight(readErr.Error(), "."), span(int(usageStale.Seconds()))), 0, "", p.WorkerID())
+				event(tx, model.LevelWarn, "pool.usage", fmt.Sprintf("CI-Plane cannot read the usage of %s from %s: %s. "+
+					"Its budget rests on it, so it takes no jobs once the last reading is %s old", p.Name, p.Counter(), strings.TrimRight(readErr.Error(), "."), span(int(usageStale.Seconds()))), 0, "", p.WorkerID())
 			}
 			if p.Usage.FailingSince == 0 {
 				p.Usage.FailingSince = at
@@ -529,6 +561,17 @@ func (e *Engine) saveUsage(read model.Pool, u model.PoolUsage, readErr error, at
 				u.RateUSD = u.GrossUSD / u.Minutes
 			} else {
 				u.RateUSD = p.Usage.RateUSD
+			}
+			if u.Minutes > 0 && u.Credits > 0 {
+				u.CreditRate = u.Credits / u.Minutes
+			} else {
+				u.CreditRate = p.Usage.CreditRate
+			}
+			// What the ended runners took is in CircleCI's count; what
+			// runs, and ends later, is not yet.
+			u.OwnSec = 0
+			if p.Month == u.Month {
+				u.OwnSec = p.UsedSec
 			}
 			p.Usage = u
 		}

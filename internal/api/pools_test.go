@@ -503,7 +503,8 @@ func TestCircleCIPools(t *testing.T) {
 		{pool(map[string]any{"circleToken": good, "definitionId": "nope"}), "definitionId", "id of the pipeline definition"},
 		{pool(map[string]any{"circleToken": good, "runLimitMin": 0}), "runLimitMin", "plan"},
 		{pool(map[string]any{"circleToken": good, "standard": "not a class"}), "standard", "resource class"},
-		{pool(map[string]any{"circleToken": good, "budgetKind": "dollars", "budgetUsd": 5}), "budgetKind", "Only GitHub-hosted runners"},
+		{pool(map[string]any{"circleToken": good, "budgetKind": "dollars", "budgetUsd": 5}), "budgetKind", "runner minutes or by CircleCI's credits"},
+		{pool(map[string]any{"circleToken": good, "budgetKind": "credits"}), "budgetCredits", "30000"},
 	} {
 		bad := r.expect(r.local_("POST", "/api/pools", c.body), 400)
 		if !strings.Contains(field(bad, c.field), c.want) {
@@ -511,15 +512,23 @@ func TestCircleCIPools(t *testing.T) {
 		}
 	}
 
+	// Credits are CircleCI's.
+	b := map[string]any{"name": "GitHub", "kind": "github", "accountId": 1, "repo": "acme/relay", "standard": "ubuntu-latest", "budgetKind": "credits", "budgetCredits": 100}
+	if bad := r.expect(r.local_("POST", "/api/pools", b), 400); !strings.Contains(field(bad, "budgetKind"), "Only pools on CircleCI count credits") {
+		t.Fatalf("credits on GitHub: %s", bad.raw)
+	}
+
 	// A resource class may be called like a size of CI-Plane's runners; a
 	// repository and an account do not belong to a pool on CircleCI.
-	added := r.expect(r.local_("POST", "/api/pools", pool(map[string]any{"circleToken": good, "repo": "acme/relay", "accountId": 1})), 200)
+	added := r.expect(r.local_("POST", "/api/pools", pool(map[string]any{"circleToken": good, "repo": "acme/relay", "accountId": 1,
+		"budgetKind": "credits", "budgetCredits": 30000})), 200)
 	if strings.Contains(added.raw, good) {
 		t.Fatal("the token came back")
 	}
 	p := added.body["pool"].(map[string]any)
 	c := p["circleci"].(map[string]any)
 	if p["kind"] != "circleci" || p["repo"] != "" || p["accountId"] != 0.0 || p["standard"] != "large" || p["runLimitMin"] != 60.0 ||
+		p["budgetKind"] != "credits" || p["budgetCredits"] != 30000.0 ||
 		c["projectId"] != "66666666-7777-8888-9999-000000000000" || c["orgId"] != "11111111-2222-3333-4444-555555555555" {
 		t.Fatalf("added: %s", added.raw)
 	}

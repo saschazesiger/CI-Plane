@@ -53,6 +53,10 @@ type poolView struct {
 	UsedMin  int64   `json:"usedMin"`  // runner minutes used this month: CI-Plane's count or GitHub's, whichever is higher
 	OwnMin   int64   `json:"ownMin"`   // CI-Plane's own count, running runners included
 	SpentUSD float64 `json:"spentUsd"` // what it cost this month as far as known; 0 without GitHub's billing
+	// Credits is what a pool on CircleCI used this month in credits:
+	// CircleCI's count, and CI-Plane's estimate of what it does not count
+	// yet.
+	Credits int64 `json:"credits"`
 	// LimitMin is the number of minutes the owner's plan includes, when
 	// that is the pool's limit (engine.IncludedLimit), and IncludedUsed how
 	// many of them are used, by all private repositories; 0 = no such limit.
@@ -111,6 +115,9 @@ func (s *Server) poolViews(tx *store.Tx, now int64) ([]poolView, error) {
 		v.OwnMin = (used + 59) / 60
 		v.UsedMin = int64(math.Ceil(engine.PoolMinutes(p, runners, now) - 1e-9))
 		v.SpentUSD = math.Round(engine.PoolSpent(p, runners, now)*100) / 100
+		if p.IsCircleCI() {
+			v.Credits = int64(math.Ceil(engine.PoolCredits(p, runners, now) - 1e-9))
+		}
 		v.LimitMin = engine.IncludedLimit(p, now)
 		v.IncludedUsed = int64(math.Ceil(engine.PoolIncluded(p, runners, now) - 1e-9))
 		v.BudgetStop = engine.PoolBudget(p, runners, now)
@@ -275,6 +282,9 @@ type poolReq struct {
 	BudgetKind *string `json:"budgetKind"`
 	BudgetMin  *int    `json:"budgetMin"`
 	BudgetUSD  *int    `json:"budgetUsd"`
+	// BudgetCredits is the credits of CircleCI a month, for a pool on
+	// CircleCI under the budget kind credits.
+	BudgetCredits *int `json:"budgetCredits"`
 	Enterprise *string `json:"enterprise"`
 	// UsageToken, if not empty, is a new token of a person that reads the
 	// billing of the personal account the pool's runs are billed to, or
@@ -313,6 +323,7 @@ func (q poolReq) apply(p *model.Pool) {
 	str(&p.Enterprise, q.Enterprise)
 	num(&p.BudgetMin, q.BudgetMin)
 	num(&p.BudgetUSD, q.BudgetUSD)
+	num(&p.BudgetCredits, q.BudgetCredits)
 	if q.Enabled != nil {
 		p.Enabled = *q.Enabled
 	}
@@ -494,6 +505,10 @@ func checkPool(tx *store.Tx, p model.Pool) (map[string]string, error) {
 		if p.BudgetMin < 0 || p.BudgetMin > 10_000_000 {
 			errs["budgetMin"] = "Enter the minutes per month, or 0 for no limit."
 		}
+	case model.BudgetCredits:
+		if p.BudgetCredits < 1 || p.BudgetCredits > 100_000_000 {
+			errs["budgetCredits"] = "Enter the credits per month, like 30000 for CircleCI's Free plan."
+		}
 	case model.BudgetDollars:
 		if p.BudgetUSD < 1 || p.BudgetUSD > 1_000_000 {
 			errs["budgetUsd"] = "Enter the US dollars per month, a whole number from 1 to 1,000,000."
@@ -504,6 +519,11 @@ func checkPool(tx *store.Tx, p model.Pool) (map[string]string, error) {
 	case !model.ValidBudgetKind(p.Budget()):
 		errs["budgetKind"] = "Choose what limits the pool each month."
 	case !p.UsesBilling():
+	case p.IsCircleCI() && p.Budget() != model.BudgetCredits:
+		errs["budgetKind"] = "A pool on CircleCI is limited by runner minutes or by CircleCI's credits."
+	case p.IsCircleCI():
+	case p.Budget() == model.BudgetCredits:
+		errs["budgetKind"] = "Only pools on CircleCI count credits. Limit this pool by minutes or by what GitHub bills."
 	case p.Kind != model.PoolGitHub:
 		errs["budgetKind"] = "Only GitHub-hosted runners have their usage on GitHub. Limit this pool by minutes."
 	case !known:

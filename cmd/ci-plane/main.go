@@ -194,6 +194,7 @@ func run(logger *log.Logger) error {
 		eng.Logf = logger.Printf
 		eng.Relay, relay = svc.Relay, svc.Relay
 		eng.CircleCI, circle = svc.CircleCI, svc.CircleCI
+		eng.CircleCIBilling = svc.CircleCI
 		eng.Billing = svc.Billing
 		webhook = svc.Webhook(eng.HandleJob)
 		runners = append(runners, eng.Run)
