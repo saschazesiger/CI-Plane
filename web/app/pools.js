@@ -4,7 +4,7 @@
  * private repository, or through a pipeline of a CircleCI project. A new
  * pool names only its kind and its repository; the server sets up the rest.
  * The page lists the pools, the accounts for runners (GitHub accounts whose
- * app only starts that workflow and writes it) and the CircleCI account. They are kept apart from
+ * app only starts that workflow and writes it) and the CircleCI accounts. They are kept apart from
  * the repository integration: CI-Plane runs no jobs of theirs and registers
  * no runners there. The sheet and the dialog of a pool are shared with the
  * Workers page, which shows the pools in its order of use.
@@ -28,9 +28,9 @@ const relist = () => ctx.view && ctx.view.relist && ctx.view.relist();
 /** Who starts the runs of a pool: the app of an account, or the token of CircleCI. */
 function appText(p, d) {
   if (isCircle(p)) {
-    const a = d.circleciAccount || {};
-    if (!p.hasCircleToken) return 'No API token of CircleCI: connect CircleCI under Pools, Accounts for runners';
-    return a.connected ? `The API token of your CircleCI account${a.login ? `, ${a.login}` : ''}` : 'The API token of CircleCI stored for this pool';
+    if (p.circleAccount) return 'The API token of its CircleCI account';
+    if (!p.hasCircleToken) return 'No API token of CircleCI: connect a CircleCI account under Pools, Accounts for runners';
+    return 'The API token of CircleCI stored for this pool';
   }
   const r = (d.repos || []).find((x) => x.accountId === p.accountId && x.fullName.toLowerCase() === p.repo.toLowerCase());
   if (r) return `The app of ${r.owner}, an account for runners`;
@@ -45,6 +45,23 @@ const CIRCLE_FILE = '.circleci/config.yml';
 const isCircle = (p) => (typeof p === 'string' ? p : p.kind) === 'circleci';
 /** Where a pool starts its runners: its relay repository, or its CircleCI project. */
 const through = (p) => (isCircle(p) ? (p.circleci && p.circleci.project) || '' : p.repo);
+
+/* ── CircleCI accounts: whose token a pool on CircleCI uses ─────────── */
+
+const circleAccounts = () => (ctx.data && ctx.data.circleciAccounts) || [];
+/** The organisation of a project's slug on CircleCI: gh/acme of gh/acme/relay; '' without one. */
+const slugOrg = (project) => {
+  const parts = (project || '').split('/');
+  return parts.length === 3 && parts[0] && parts[1] ? `${parts[0]}/${parts[1]}` : '';
+};
+/** The account the server picks when none is chosen, as CircleAccountFor does: the first that sees the organisation, else the first. */
+function autoCircleAccount(org) {
+  const list = circleAccounts();
+  const want = (org || '').toLowerCase();
+  return (want && list.find((a) => (a.orgs || []).some((o) => o.toLowerCase() === want))) || list[0] || null;
+}
+/** The organisations an account sees, in words. */
+const orgsText = (a) => ((a.orgs || []).length ? a.orgs.join(', ') : 'Organisations not read yet: enter the token again to read them');
 
 /* The plans of CircleCI by the longest job they allow, in minutes. */
 const CIRCLE_PLANS = { 60: 'Free', 180: 'Performance', 300: 'Scale' };
@@ -262,7 +279,7 @@ export function poolRowHtml(p, d, withTier = false) {
   return `<li class="ds-list__item" data-ds-key="p${p.id}" data-pool="${p.id}"${current}>` +
     `<span class="ds-list__media" aria-hidden="true">${icon(kindGlyph(p.kind), 20)}</span>` +
     `<span class="ds-list__text"><span class="ds-list__title"><button class="ds-list__action" type="button" data-open-pool="${p.id}" id="pool-${p.id}">${esc(p.name)}</button> <span class="ds-tag ds-tone-neutral">${kindName(p.kind)}</span></span>` +
-    `<span class="ds-list__meta">${withTier ? `Tier ${p.tier} · ` : ''}${esc(throughText(p))} · ${esc(useText(p, true))} · ${esc(machinesText(p))}</span></span>` +
+    `<span class="ds-list__meta">${withTier ? `Tier ${p.tier} · ` : ''}${esc(throughText(p))}${isCircle(p) && p.circleAccount ? ` · CircleCI account: ${esc(p.circleAccount)}` : ''} · ${esc(useText(p, true))} · ${esc(machinesText(p))}</span></span>` +
     poolMetersHtml(p) + `<span class="cp-col-status">${poolChip(p, d)}</span>` +
     `<span class="ds-list__actions">${switchHtml({ id: `pool-enable-${p.id}`, attrs: `data-pool-enable="${p.id}"`, label: `${p.name} takes jobs`, checked: p.enabled, srLabel: true })}</span></li>`;
 }
@@ -352,7 +369,10 @@ function poolSheetHtml(p, d, workflowOpen) {
       ['CircleCI project', c.project ? `<a href="${esc(circleUrl(c.project))}" target="_blank" rel="noopener">${esc(c.project)}${icon('external', 16)}</a>` : '<span class="ds-muted">None</span>'],
       ...(c.definitionId ? [['Pipeline definition', `<code>${esc(c.definitionId)}</code>`]] : []),
       ['Branch', c.branch ? `<code>${esc(c.branch)}</code>` : '<span class="ds-muted">The default branch</span>'],
-      ['CircleCI plan', `${esc(planName(p.runLimitMin))} <span class="ds-meta">(jobs up to ${esc(jobLimit(p.runLimitMin || 360))})</span>`]]
+      ['CircleCI plan', `${esc(planName(p.runLimitMin))} <span class="ds-meta">(jobs up to ${esc(jobLimit(p.runLimitMin || 360))})</span>`],
+      ['CircleCI account', p.circleAccount
+        ? `${esc(p.circleAccount)}${c.accountId ? '' : ' <span class="ds-meta">(automatic: the account that sees the organisation)</span>'}`
+        : `<span class="ds-muted">${p.hasCircleToken ? 'None: the token stored for this pool' : 'None: connect one under Pools, Accounts for runners'}</span>`]]
     : [['Repository', `<a href="https://github.com/${esc(p.repo)}" target="_blank" rel="noopener">${esc(p.repo)}${icon('external', 16)}</a>`]];
   const machine = isCircle(p) ? 'Resource class' : 'Machine';
   const facts = [
@@ -509,7 +529,7 @@ function valuesFrom(p) {
   const c = p.circleci || {};
   return { name: p.name, accountId: p.accountId, repo: p.repo, tier: p.tier, afterSec: p.afterSec, max: p.max, standard: p.standard, large: p.large,
     budgetKind: budgetKind(p), budgetMin: p.budgetMin, budgetUsd: p.budgetUsd, budgetCredits: p.budgetCredits || 0, enterprise: p.enterprise || '',
-    project: c.project || '', definitionId: c.definitionId || '', branch: c.branch || '', runLimitMin: p.runLimitMin || 0 };
+    project: c.project || '', definitionId: c.definitionId || '', branch: c.branch || '', runLimitMin: p.runLimitMin || 0, circleAccountId: c.accountId || 0 };
 }
 
 /** Whether pools of a kind can run here: CircleCI and the relay workflow are available apart. */
@@ -518,7 +538,7 @@ const kindAvailable = (kind) => (isCircle(kind) ? !!ctx.data.circleci : !!ctx.da
 /* The kinds a new pool can have, with whose minutes it uses. Pools of other kinds stay editable. */
 const NEW_KINDS = [
   ['github', 'GitHub-hosted runners', 'Uses the GitHub Actions minutes of the repository\'s owner.'],
-  ['circleci', 'CircleCI', 'Uses the credits of your CircleCI account.'],
+  ['circleci', 'CircleCI', 'Uses the credits of the organisation on CircleCI.'],
 ];
 
 /** The repositories a new pool can use: private ones of accounts for runners, whose apps may add files there. */
@@ -542,7 +562,7 @@ function defaultsFor(kind, repo) {
   return { name: '', accountId: repo ? repo.accountId : 0, repo: repo ? repo.fullName : '', tier: MAX_TIER, afterSec: 180, max: 5, standard: x.standard, large: x.large,
     // An organisation: only the minutes of its plan, never a bill nobody wanted.
     budgetKind: circle ? 'credits' : repo && repo.ownerType === 'Organization' ? 'free' : 'minutes',
-    budgetMin: 0, budgetUsd: 0, budgetCredits: circle ? 30000 : 0, enterprise: '', project: '', definitionId: '', branch: '', runLimitMin: 60 };
+    budgetMin: 0, budgetUsd: 0, budgetCredits: circle ? 30000 : 0, enterprise: '', project: '', definitionId: '', branch: '', runLimitMin: 60, circleAccountId: 0 };
 }
 
 /** The repository the picker of a new pool names: the choice, else a name typed out in full. */
@@ -597,19 +617,69 @@ function newPoolHtml() {
       '</div>' +
       `<small class="ds-field__hint" id="pool-repo-hint">${esc(repoHint(dlg.kind))}</small></div>` +
     `<p class="ds-meta">Not in the list? Choose it for the app of ${installLinks(accounts)} on GitHub, or ${CONNECT_LINK}.</p>` +
-    `<div id="pool-new-token">${newTokenHtml()}</div>` +
+    `<div class="ds-stack" id="pool-new-token">${newTokenHtml()}</div>` +
     `<details class="ds-collapsible ds-disclosure" id="pool-more"><summary>More settings${icon('chevronDown', 20, 'ds-chevron')}</summary>` +
       `<div class="ds-disclosure__body ds-stack" id="pool-more-body">${settingsHtml(dlg.values, true)}</div></details>`;
 }
 
-/** The token of CircleCI, while no account of CircleCI is connected; else whose account the pool uses. */
+/** Which CircleCI account a new pool on CircleCI uses. */
 function newTokenHtml() {
   if (!isCircle(dlg.kind)) return '';
-  const a = ctx.data.circleciAccount || {};
-  if (a.connected) return `<p class="ds-meta">${icon('check', 16)} Uses your CircleCI account${a.login ? ` ${esc(a.login)}` : ''}.</p>`;
-  return tokenFieldHtml(false, 'CircleCI is not connected yet. Create a personal API token under User Settings, Personal API Tokens: ' +
-    `<a href="https://app.circleci.com/settings/user/tokens" target="_blank" rel="noopener">new token on CircleCI${icon('external', 16)}</a>. ` +
-    'CI-Plane keeps it encrypted, sets up the project with it and uses it for all pools on CircleCI.');
+  const c = circleChoiceHtml(dlg.values.circleAccountId || 0, false);
+  return c.choice + c.token;
+}
+
+const NEW_TOKEN_LINK = `<a href="https://app.circleci.com/settings/user/tokens" target="_blank" rel="noopener">new token on CircleCI${icon('external', 16)}</a>`;
+
+/**
+ * The CircleCI account of a pool: without accounts, the token of a new one;
+ * else a choice, automatic first, with the token of another account behind
+ * its last option. choice and token: apart, so a grid can take the choice.
+ */
+function circleChoiceHtml(chosen, stored) {
+  const list = circleAccounts();
+  if (!list.length) {
+    return { choice: tokenFieldHtml(stored, stored ? circleTokenHint : 'No CircleCI account is connected yet. Create a personal API token under User Settings, Personal API Tokens: ' +
+      `${NEW_TOKEN_LINK}. CI-Plane keeps it encrypted as a CircleCI account, sets up the project with it and starts the pipelines with it.`), token: '' };
+  }
+  const option = (value, text) => `<option value="${value}"${String(value) === String(chosen) ? ' selected' : ''}>${esc(text)}</option>`;
+  const known = !chosen || list.some((a) => a.id === chosen);
+  const options = option(0, 'Automatic') +
+    // A choice that is gone stays selected, so saving does not change it unseen.
+    (known ? '' : option(chosen, 'An account that is no longer connected')) +
+    list.map((a) => option(a.id, `${a.login || `Account ${a.id}`}${(a.orgs || []).length ? ` (${a.orgs.join(', ')})` : ''}`)).join('') +
+    '<option value="new">Another account ...</option>';
+  return {
+    choice: field('pool-circle-account', 'circleAccountId', 'CircleCI account',
+      `<select class="ds-input" id="pool-circle-account" data-field="circleAccountId" aria-describedby="pool-circle-account-hint">${options}</select>`, '&nbsp;'),
+    token: `<div id="pool-circle-new" hidden>${tokenFieldHtml(false, 'A personal API token of the other account, from User Settings, Personal API Tokens: ' +
+      `${NEW_TOKEN_LINK}. CI-Plane keeps it as another CircleCI account, and this pool uses it.`)}</div>`,
+  };
+}
+
+/** The organisation on CircleCI of the pool in the dialog, like gh/acme: of its repository, or of the project set up by hand. */
+function circleOrg() {
+  const project = $('#pool-project');
+  if (project) return slugOrg(project.value.trim());
+  const repo = dlg.pool ? ($('#pool-repo') ? (chosenRepo() || {}).fullName : dlg.values.repo) : (pickedRepo() || {}).fullName;
+  return repo ? `gh/${ownerOf(repo)}` : '';
+}
+
+/** Names the account automatic resolves to for the repository chosen now, and shows the token of another account when that is chosen. */
+function syncCircleAccount() {
+  const select = $('#pool-circle-account');
+  if (!select) return;
+  const org = circleOrg();
+  const who = org ? org.replace(/^(gh|github)\//i, '') : 'the owner of the repository';
+  select.options[0].textContent = `Automatic (the account that sees ${who})`;
+  const a = autoCircleAccount(org);
+  const sees = !!(a && org && (a.orgs || []).some((o) => o.toLowerCase() === org.toLowerCase()));
+  const login = a.login || `account ${a.id}`;
+  $('#pool-circle-account-hint').textContent = !org
+    ? `Automatic: the account that sees the organisation of the repository, else the first one, ${login}.`
+    : sees ? `Automatic uses ${login}: it sees ${org}.`
+      : `Automatic uses ${login}, the first account: CI-Plane knows of none that sees ${org}.`;
+  $('#pool-circle-new').hidden = select.value !== 'new';
 }
 
 /** The API token of CircleCI. */
@@ -752,10 +822,10 @@ function repoSelectHtml(v, runnersOnly) {
 function whereHtml(v) {
   if (!isCircle(dlg.kind)) return repoSelectHtml(v, false);
   if (!v.repo) return circleFieldsHtml(v);
-  // Chosen by its repository: CI-Plane set the project up with the token of the CircleCI account, which is connected under Accounts for runners.
-  const token = !(ctx.data.circleciAccount || {}).connected;
+  // Chosen by its repository: CI-Plane set the project up with the token of a CircleCI account, connected under Accounts for runners.
+  const c = circleChoiceHtml(v.circleAccountId || 0, !!(dlg.pool && dlg.pool.hasCircleToken));
   return repoSelectHtml(v, true) +
-    `<div class="ds-form-grid ds-form-grid--2">${planFieldHtml(v)}${token ? tokenFieldHtml(!!(dlg.pool && dlg.pool.hasCircleToken), circleTokenHint) : ''}</div>`;
+    `<div class="ds-form-grid ds-form-grid--2">${planFieldHtml(v)}${c.choice}</div>${c.token}`;
 }
 
 /**
@@ -833,9 +903,9 @@ function planFieldHtml(v) {
 const circleTokenHint = 'A personal API token from User Settings, Personal API Tokens: ' +
   `<a href="https://app.circleci.com/settings/user/tokens" target="_blank" rel="noopener">new token on CircleCI${icon('external', 16)}</a>. CI-Plane keeps it encrypted and starts the pipelines with it.`;
 
-/** The fields of a pool on CircleCI set up by hand: its project, its pipeline, the plan and the API token. */
+/** The fields of a pool on CircleCI set up by hand: its project, its pipeline, the plan and its CircleCI account. */
 function circleFieldsHtml(v) {
-  const stored = !!(dlg.pool && dlg.pool.hasCircleToken);
+  const c = circleChoiceHtml(v.circleAccountId || 0, !!(dlg.pool && dlg.pool.hasCircleToken));
   return field('pool-project', 'project', 'CircleCI project', `<input class="ds-input" id="pool-project" data-field="project" autocomplete="off" spellcheck="false" maxlength="250" value="${esc(v.project || '')}" placeholder="gh/acme/ci-plane-relay" aria-describedby="pool-project-hint">`,
       'The project\'s slug from Project Settings, Overview on CircleCI, like gh/acme/ci-plane-relay or circleci/… for a project connected through CircleCI\'s GitHub App. Use a private repository: its pipelines show the names of your runners.') +
     '<div class="ds-form-grid ds-form-grid--2">' +
@@ -844,8 +914,8 @@ function circleFieldsHtml(v) {
       field('pool-branch', 'branch', 'Branch (optional)', `<input class="ds-input" id="pool-branch" data-field="branch" autocomplete="off" spellcheck="false" maxlength="200" value="${esc(v.branch || '')}" placeholder="Default branch" aria-describedby="pool-branch-hint">`,
         `The branch with ${CIRCLE_FILE}. Empty: the default branch.`) +
       planFieldHtml(v) +
-      tokenFieldHtml(stored, circleTokenHint) +
-    '</div>';
+      c.choice +
+    '</div>' + c.token;
 }
 
 function dialogActionsHtml() {
@@ -881,6 +951,7 @@ function renderDialog() {
     repoChanged();
   }
   syncBudgetFields();
+  syncCircleAccount();
 }
 
 /** The repository of a new pool changed: its automatic name and, unless chosen, its budget follow. */
@@ -888,6 +959,7 @@ function repoChanged() {
   const r = pickedRepo();
   if ($('#pool-repo-find').getAttribute('aria-invalid') && r) setError($('#pool-repo-find'), '');
   $('#pool-name').placeholder = autoName(dlg.kind, r);
+  syncCircleAccount();
   if (!dlg.touched.has('budget') && !isCircle(dlg.kind)) {
     const radio = $(`input[name="pool-budget-kind"][value="${defaultsFor(dlg.kind, r).budgetKind}"]`);
     if (radio) radio.checked = true;
@@ -911,9 +983,12 @@ function changeKind(kind) {
   more.replaceChildren();
   DS.dom.morphHtml(more, settingsHtml(dlg.values, true));
   $('#pool-name').value = before.name;
-  DS.dom.morphHtml($('#pool-new-token'), newTokenHtml());
+  const token = $('#pool-new-token');
+  token.replaceChildren();
+  DS.dom.morphHtml(token, newTokenHtml());
   $('#pool-repo-hint').textContent = repoHint(kind);
   syncBudgetFields();
+  syncCircleAccount();
 }
 
 /* The settings of More settings by the fields that change them; the budget's are sent together. */
@@ -932,11 +1007,14 @@ function readPoolForm() {
   const circle = isCircle(dlg.kind);
   const project = $('#pool-project');
   const token = $('#pool-circle-token');
+  const choice = $('#pool-circle-account');
   // A pool on CircleCI set up by hand names its project; one chosen by its repository, the repository.
+  // The token of another account replaces the choice of one: the pool uses the account it adds.
   const extra = circle ? {
     ...(project ? { project: project.value.trim(), definitionId: $('#pool-definition').value.trim(), branch: $('#pool-branch').value.trim() } : {}),
     runLimitMin: $('#pool-plan') ? num('#pool-plan') : 0,
-    ...(token ? { circleToken: token.value.trim() } : {}),
+    ...(token && !token.closest('[hidden]') ? { circleToken: token.value.trim() } : {}),
+    ...(choice && choice.value !== 'new' ? { circleAccountId: Number(choice.value) || 0 } : {}),
   } : {};
   return {
     name: $('#pool-name').value.trim(),
@@ -962,8 +1040,9 @@ function readPoolForm() {
 function readNewPool(repo) {
   const all = readPoolForm();
   const body = { kind: dlg.kind, accountId: repo.accountId, repo: repo.fullName };
-  const token = $('#pool-circle-token')?.value.trim();
-  if (token) body.circleToken = token;
+  if (all.circleToken) body.circleToken = all.circleToken;
+  // Automatic is what the server does anyway.
+  if (all.circleAccountId) body.circleAccountId = all.circleAccountId;
   if (all.name) body.name = all.name;
   for (const key of ['tier', 'afterSec', 'max', 'standard', 'large', 'runLimitMin']) {
     if (dlg.touched.has(key)) body[key] = all[key];
@@ -997,9 +1076,18 @@ async function submitPool(event) {
   event.preventDefault();
   const form = $('#pool-form');
   clearErrors(form);
+  const token = $('#pool-circle-token');
+  if ($('#pool-circle-account')?.value === 'new' && !token.value.trim()) {
+    setError(token, 'Enter the API token of the other CircleCI account, or choose one of the accounts.');
+    token.focus();
+    return;
+  }
   let body;
-  if (dlg.pool) body = readPoolForm();
-  else {
+  if (dlg.pool) {
+    body = readPoolForm();
+    // Sent only when changed: a pool keeps the account it has.
+    if (body.circleAccountId === dlg.values.circleAccountId) delete body.circleAccountId;
+  } else {
     const repo = pickedRepo();
     const input = $('#pool-repo-find');
     if (!repo) {
@@ -1016,6 +1104,12 @@ async function submitPool(event) {
     r = await M.busy(event.submitter || $('[type="submit"]', form), () => (dlg.pool ? api.patch(`/api/pools/${dlg.pool.id}`, body) : api.post('/api/pools', body)));
   } catch (error) {
     // A field under More settings shows its error once the section is open.
+    // The token of the account in use was refused: the field to enter another one.
+    const choice = $('#pool-circle-account');
+    if (error.fields && error.fields.circleToken && choice && choice.value !== 'new') {
+      choice.value = 'new';
+      syncCircleAccount();
+    }
     const more = $('#pool-more');
     if (more && error.fields && $$('[data-field]', more).some((el) => error.fields[el.getAttribute('data-field')])) more.open = true;
     if (!showFieldErrors(form, error.fields)) toastError(error, 'pool');
@@ -1060,10 +1154,16 @@ poolForm.addEventListener('change', (event) => {
   if (t.name === 'pool-kind') changeKind(t.value);
   if (t.name === 'pool-use') $('#pool-wait-field').hidden = t.value !== 'wait';
   if (t.name === 'pool-budget-kind' || t.id === 'pool-repo') syncBudgetFields();
+  if (t.id === 'pool-repo') syncCircleAccount();
+  if (t.id === 'pool-circle-account') {
+    syncCircleAccount();
+    if (t.value === 'new') $('#pool-circle-token').focus();
+  }
 });
 poolForm.addEventListener('input', (event) => {
   touch(event.target);
   if (event.target.id === 'pool-enterprise') syncBudgetFields();
+  if (event.target.id === 'pool-project') syncCircleAccount();
 });
 poolForm.addEventListener('click', (event) => {
   if (event.target.closest('[data-pool-connect]')) connectFromDialog(event);
@@ -1147,37 +1247,45 @@ function accountNotes(accounts) {
   return html;
 }
 
-/* The CircleCI account: connecting: the form for its token is open. */
+/* The CircleCI accounts: connecting: the form for a token is open. */
 const cc = { connecting: false };
 
-/** The CircleCI account whose token the pools on CircleCI use: connected, or the way to connect it. */
-function circleAccountHtml(d) {
+/** The pools on CircleCI that use an account now, by their names. */
+const circlePoolsOf = (a, d) => (d.pools || []).filter((p) => isCircle(p) && a.login && (p.circleAccount || '').toLowerCase() === a.login.toLowerCase()).map((p) => p.name);
+
+function circleRowHtml(a, d) {
+  const pools = circlePoolsOf(a, d);
+  const name = a.login || `Account ${a.id}`;
+  const meta = [orgsText(a), pools.length ? `used by ${pools.join(', ')}` : 'no pool yet'].join(' · ');
+  return `<li class="ds-list__item" data-ds-key="cc${a.id}">` +
+    `<span class="ds-list__media" aria-hidden="true">${icon('circleDot', 20)}</span>` +
+    `<span class="ds-list__text"><span class="ds-list__title">${esc(name)}</span><span class="ds-list__meta">${esc(meta)}</span></span>` +
+    `<span class="cp-col-status">${(a.orgs || []).length ? chip('ok', 'Connected', 'check') : chip('warning', 'Enter the token again', 'alert')}</span>` +
+    '<span class="ds-list__actions">' +
+      `<button class="ds-btn ds-btn--quiet ds-btn--icon" type="button" data-act="cc-connect" aria-label="Enter the API token of ${esc(name)} again" data-tip="Enter the token again">${icon('key', 18)}</button>` +
+      `<button class="ds-btn ds-btn--quiet ds-btn--icon" type="button" data-cc-remove="${a.id}" aria-label="Remove ${esc(name)}" data-tip="Remove">${icon('trash', 18)}</button>` +
+    '</span></li>';
+}
+
+/** The CircleCI accounts whose tokens the pools on CircleCI use, and the way to connect another. */
+function circleAccountsHtml(d) {
   if (!d.circleci) return '';
-  const a = d.circleciAccount || {};
-  const title = '<h3 class="ds-card__subtitle" id="cc-title">CircleCI</h3>';
-  if (cc.connecting) {
-    return title + '<form class="ds-form" id="cc-form" novalidate>' +
+  const list = d.circleciAccounts || [];
+  const intro = '<p class="ds-muted">Personal API tokens of people on CircleCI. Pools on CircleCI set up their projects and start their pipelines with them: each uses the account that sees the organisation of its repository, unless you choose one in the pool. ' +
+    'Connect one account for each person whose organisations run pools.</p>';
+  const rows = list.length
+    ? `<ul class="ds-list" aria-labelledby="cc-title">${list.map((a) => circleRowHtml(a, d)).join('')}</ul>`
+    : (cc.connecting ? '' : '<p class="ds-muted">No CircleCI account yet. You can also enter a token when you add the first pool on CircleCI.</p>');
+  const connect = cc.connecting
+    ? '<form class="ds-form" id="cc-form" novalidate>' +
       field('cc-token', 'token', 'API token of CircleCI', '<input class="ds-input" id="cc-token" data-field="token" type="password" autocomplete="new-password" spellcheck="false" placeholder="CCIPAT_..." aria-describedby="cc-token-hint">',
-        'A personal API token from User Settings, Personal API Tokens: ' +
-        `<a href="https://app.circleci.com/settings/user/tokens" target="_blank" rel="noopener">new token on CircleCI${icon('external', 16)}</a>. ` +
-        `CI-Plane keeps it encrypted${a.connected ? '; it replaces the one stored now' : ''}.`) +
+        `A personal API token from User Settings, Personal API Tokens: ${NEW_TOKEN_LINK}. ` +
+        'CI-Plane keeps it encrypted and reads which organisations it sees. A token of a person connected already replaces theirs.') +
       '<div class="ds-form-actions"><button class="ds-btn ds-btn--text" type="button" data-act="cc-cancel">Cancel</button>' +
         `${busyButton('ds-btn ds-btn--filled', 'Connect', 'Checking', 'Connected', 'type="submit"')}</div>` +
-      '</form>';
-  }
-  if (!a.connected) {
-    return title + '<p class="ds-muted">Not connected. Pools on CircleCI set up their projects and start their pipelines with a personal API token of your CircleCI account. You can also enter it when you add the first one.</p>' +
-      `<div class="cp-row"><button class="ds-btn" type="button" data-act="cc-connect">${icon('plus', 16)}Connect CircleCI</button></div>`;
-  }
-  return title + '<ul class="ds-list" aria-labelledby="cc-title"><li class="ds-list__item" data-ds-key="cc">' +
-    `<span class="ds-list__media" aria-hidden="true">${icon('circleDot', 20)}</span>` +
-    `<span class="ds-list__text"><span class="ds-list__title">Connected as ${esc(a.login || 'an account of CircleCI')}</span>` +
-    '<span class="ds-list__meta">Pools on CircleCI set up their projects and start their pipelines with its API token.</span></span>' +
-    `<span class="cp-col-status">${chip('ok', 'Connected', 'check')}</span>` +
-    '<span class="ds-list__actions">' +
-      `<button class="ds-btn ds-btn--quiet ds-btn--icon" type="button" data-act="cc-connect" aria-label="Replace the API token of CircleCI" data-tip="Replace the token">${icon('key', 18)}</button>` +
-      `<button class="ds-btn ds-btn--quiet ds-btn--icon" type="button" data-act="cc-disconnect" aria-label="Disconnect CircleCI" data-tip="Disconnect">${icon('unlink', 18)}</button>` +
-    '</span></li></ul>';
+      '</form>'
+    : `<div class="cp-row"><button class="ds-btn" type="button" data-act="cc-connect">${icon('plus', 16)}Connect a CircleCI account</button></div>`;
+  return '<h3 class="ds-card__subtitle" id="cc-title">CircleCI accounts</h3>' + intro + rows + connect;
 }
 
 async function connectCircle(form, button) {
@@ -1191,44 +1299,49 @@ async function connectCircle(form, button) {
   }
   let a;
   try {
-    a = await M.busy(button, () => api.put('/api/circleci', { token }));
+    a = (await M.busy(button, () => api.post('/api/circleci-accounts', { token }))).account;
   } catch (error) {
     if (!showFieldErrors(form, error.fields)) toastError(error, 'cc');
     return;
   }
   cc.connecting = false;
-  ctx.data.circleciAccount = a;
+  const list = ctx.data.circleciAccounts || [];
+  const known = list.some((x) => x.id === a.id);
+  ctx.data.circleciAccounts = known ? list.map((x) => (x.id === a.id ? a : x)) : [...list, a];
   rerenderAccounts();
-  toast(`CircleCI is connected${a.login ? ` as ${a.login}` : ''}.`);
+  const name = a.login || 'The CircleCI account';
+  toast(known ? `The token of ${name} was replaced.` : `${name} is connected.`);
   ctx.refresh(new Set(['state']));
 }
 
-async function disconnectCircle(opener) {
-  const a = ctx.data.circleciAccount || {};
+async function removeCircleAccount(id, opener) {
+  const a = (ctx.data.circleciAccounts || []).find((x) => x.id === id);
+  if (!a) return;
+  const name = a.login || `account ${a.id}`;
   let failed = null;
   const ok = await DS.overlay.confirm({
-    title: 'Disconnect CircleCI?',
-    text: `CI-Plane forgets the API token of ${a.login || 'your CircleCI account'}. The token stays valid on CircleCI until you delete it there.`,
-    confirmLabel: 'Disconnect',
+    title: `Remove ${name}?`,
+    text: `CI-Plane forgets the API token of ${name}. The token stays valid on CircleCI until you delete it there.`,
+    confirmLabel: `Remove ${name}`,
     destructive: true,
     opener,
-    // The server says why it refuses (pools on CircleCI that need it): show its words.
+    // The server says why it refuses (pools on CircleCI that use it): show its words.
     onConfirm: async () => {
       try {
-        await api.del('/api/circleci');
+        await api.del(`/api/circleci-accounts/${id}`);
       } catch (error) {
         failed = error;
       }
     },
   });
   if (!ok) return;
-  if (failed) {
-    toastError(failed, 'cc');
+  if (failed && failed.status !== 404) {
+    toastError(failed, 'cc-remove');
     return;
   }
-  ctx.data.circleciAccount = { connected: false, login: '' };
+  ctx.data.circleciAccounts = ctx.data.circleciAccounts.filter((x) => x.id !== id);
   rerenderAccounts();
-  toast('CircleCI is disconnected.');
+  toast(`${name} was removed.`);
   ctx.refresh(new Set(['state']));
 }
 
@@ -1242,7 +1355,7 @@ function accountsHtml(d) {
     ? `<ul class="ds-list" id="ra-list" aria-label="Accounts for runners">${accounts.map(accountRowHtml).join('')}</ul>`
     : (ra.connecting ? '' : `<p class="ds-muted">No account for runners yet.</p>`);
   return '<div class="ds-card__row"><h2 class="ds-card__title" id="ra-title">Accounts for runners</h2></div>' +
-    intro + accountNotes(accounts) + list + connect + circleAccountHtml(d);
+    intro + accountNotes(accounts) + list + connect + circleAccountsHtml(d);
 }
 
 /** Shows the open form to connect an account for runners and puts the focus in it. */
@@ -1459,7 +1572,7 @@ const view = {
       cc.connecting = false;
       rerenderAccounts();
       $('[data-act="cc-connect"]')?.focus();
-    } else if ((el = t.closest('[data-act="cc-disconnect"]'))) disconnectCircle(el);
+    } else if ((el = t.closest('[data-cc-remove]'))) removeCircleAccount(Number(el.getAttribute('data-cc-remove')), el);
   },
 
   sheet(type, event) {

@@ -741,8 +741,8 @@ func TestPoolByRepositoryOnly(t *testing.T) {
 	}
 	r.expect(r.local_("POST", "/api/circleci-accounts", map[string]any{"token": "CCIPAT_bad_0123456789abcdef"}), 400)
 	jo2 := r.expect(r.local_("POST", "/api/pools", map[string]any{"kind": "circleci", "accountId": 3, "repo": "jo/circle"}), 200).body["pool"].(map[string]any)
-	if a := jo2["circleci"].(map[string]any)["accountId"]; a != 2.0 {
-		t.Fatalf("jo's pool uses account %v, want jo's 2", a)
+	if a := jo2["circleci"].(map[string]any)["accountId"]; a != 0.0 {
+		t.Fatalf("an automatic pool names account %v", a)
 	}
 	chosen := r.expect(r.local_("POST", "/api/pools", map[string]any{"kind": "circleci", "accountId": 3, "repo": "jo/circle", "circleAccountId": 1}), 200).body["pool"].(map[string]any)
 	if a := chosen["circleci"].(map[string]any)["accountId"]; a != 1.0 {

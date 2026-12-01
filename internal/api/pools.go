@@ -671,7 +671,6 @@ type circleLookup struct {
 	project model.CircleCIPool
 	token   string        // a new token to store, as an account of CircleCI
 	who     CircleAccount // the person of CircleCI of that token
-	account int64         // the account of CircleCI whose token was used; 0 with a new token
 	field   string        // the field an error belongs to
 	err     string
 	done    bool
@@ -741,7 +740,7 @@ func (s *Server) lookupCircle(ctx context.Context, id int64, req poolReq) circle
 			}
 			if a, ok := CircleAccountFor(list, p.CircleCI.AccountID, circleProject(p)); ok {
 				if b, err := s.d.Box.Get(tx, CircleCIAccountTokenName(a.ID)); err == nil {
-					token, out.account = string(b), a.ID
+					token = string(b)
 				}
 			}
 			return nil
@@ -867,11 +866,8 @@ func (s *Server) storePool(w http.ResponseWriter, r *http.Request, id int64, req
 			case circle.err != "" && errs[circle.field] == "":
 				errs[circle.field] = circle.err
 			case circle.done:
-				// The account chosen, or the one whose token was used.
+				// The account chosen; 0 stays automatic.
 				acc := p.CircleCI.AccountID
-				if acc == 0 {
-					acc = circle.account
-				}
 				p.CircleCI = circle.project
 				p.CircleCI.AccountID = acc
 			case p.CircleCI.ProjectID == "" && len(errs) == 0:
