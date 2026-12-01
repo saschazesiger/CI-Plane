@@ -49,7 +49,8 @@ on GitHub.
 ### Apps of accounts for runners
 
 The GitHub accounts whose minutes [pools](pools.md#-accounts-for-runners) use get an app of their own, created on
-the **Pools** page. It may read and start workflows (*Actions: read and write*, *Metadata: read*) and nothing else:
+the **Pools** page. It may read and start workflows (*Actions: read and write*, *Metadata: read*) and add the relay
+workflow to the relay repository it is installed on (*Contents* and *Workflows: read and write*), and nothing else:
 no webhook, no runners, no administration. CI-Plane runs no jobs of these accounts, and their repositories do not show
 under **Repositories**.
 

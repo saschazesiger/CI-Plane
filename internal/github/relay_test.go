@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -40,6 +41,8 @@ type relayFake struct {
 	cancels      int
 	machines     map[int64]string // what a run really runs on, if not what was asked for
 	noWorkflow   bool
+	canWrite     bool // the app may write contents and workflows
+	written      []map[string]any
 	readOnly     bool
 	disabled     bool
 	failDispatch int
@@ -93,7 +96,24 @@ func newRelayFake(t *testing.T, e *env) *relayFake {
 			if f.readOnly {
 				perm = "read"
 			}
-			json.NewEncoder(w).Encode(map[string]any{"id": 77, "permissions": map[string]string{"actions": perm, "metadata": "read"}})
+			perms := map[string]string{"actions": perm, "metadata": "read"}
+			if f.canWrite {
+				perms["contents"], perms["workflows"] = "write", "write"
+			}
+			json.NewEncoder(w).Encode(map[string]any{"id": 77, "permissions": perms})
+		case p == repo+"/contents/.github/workflows/ci-plane-relay.yml" && r.Method == "GET":
+			apiErr(w, 404, "Not Found")
+		case p == repo+"/contents/.github/workflows/ci-plane-relay.yml" && r.Method == "PUT":
+			if !f.canWrite {
+				apiErr(w, 403, "Resource not accessible by integration")
+				return
+			}
+			var body map[string]any
+			json.NewDecoder(r.Body).Decode(&body)
+			f.written = append(f.written, body)
+			f.noWorkflow = false
+			w.WriteHeader(201)
+			json.NewEncoder(w).Encode(map[string]any{"content": map[string]any{"sha": "abc"}})
 		case p == wf+"/dispatches" && r.Method == "POST" && f.readOnly:
 			apiErr(w, 403, "Resource not accessible by integration")
 		case p == repo && r.Method == "GET":
@@ -497,6 +517,30 @@ func TestRelayErrorsSayWhatToDo(t *testing.T) {
 		t.Errorf("check without workflow: %d %+v", len(c.AddURL), c)
 	}
 	re.fake.noWorkflow = false
+
+	// An app that may write contents and workflows adds the workflow itself:
+	// at a start, which is then tried again without counting against the
+	// pool, and at a check.
+	re.fake.noWorkflow, re.fake.canWrite = true, true
+	if err := re.relay.Start(ctx, model.Worker{}, spec); !errors.Is(err, engine.ErrPassing) || !strings.Contains(err.Error(), "added the relay workflow") {
+		t.Errorf("start that adds the workflow: %v", err)
+	}
+	if n := len(re.fake.written); n != 1 {
+		t.Fatalf("%d writes", n)
+	}
+	w := re.fake.written[0]
+	content, _ := base64.StdEncoding.DecodeString(fmt.Sprint(w["content"]))
+	if string(content) != RelayWorkflowYAML || w["sha"] != nil || w["branch"] != nil {
+		t.Errorf("written: %v", w)
+	}
+	if err := re.relay.Start(ctx, model.Worker{}, spec); err != nil {
+		t.Errorf("start after the workflow was added: %v", err)
+	}
+	re.fake.noWorkflow = true
+	if c := re.relay.Check(ctx, 0, "acme/relay"); len(c.Problems) != 0 || len(re.fake.written) != 2 {
+		t.Errorf("check that adds the workflow: %+v, %d writes", c, len(re.fake.written))
+	}
+	re.fake.noWorkflow, re.fake.canWrite = false, false
 
 	re.fake.failDispatch = 1
 	if err := re.relay.Start(ctx, model.Worker{}, spec); err == nil || !strings.Contains(err.Error(), "Replace the workflow") {

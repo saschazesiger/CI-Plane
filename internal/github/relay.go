@@ -3,6 +3,7 @@ package github
 import (
 	"context"
 	_ "embed"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -337,7 +338,15 @@ func (r *Relay) Start(ctx context.Context, _ model.Worker, spec engine.RunnerSpe
 		r.drop(spec.Name)
 		switch statusOf(err) {
 		case http.StatusNotFound:
-			return fmt.Errorf("the relay workflow .github/workflows/%s is not on the branch %s of %s: add it as the pool shows on the Pools page", model.RelayWorkflow, branch, rr.FullName)
+			if added, ierr := r.installWorkflow(ctx, rr); ierr != nil {
+				return ierr
+			} else if added {
+				// GitHub takes a moment before it starts a workflow that
+				// was just added: the engine starts again.
+				return passingErr{fmt.Errorf("CI-Plane added the relay workflow to %s; the runner starts again in a moment", rr.FullName)}
+			}
+			return fmt.Errorf("the relay workflow .github/workflows/%s is not on the branch %s of %s: add it as the pool shows on the Pools page%s",
+				model.RelayWorkflow, branch, rr.FullName, letAdd(rr))
 		case http.StatusUnprocessableEntity:
 			return fmt.Errorf("GitHub did not start the relay workflow in %s: %w. Replace the workflow with the one the pool shows on the Pools page", rr.FullName, err)
 		case http.StatusForbidden:
@@ -674,7 +683,14 @@ func (r *Relay) Check(ctx context.Context, accountID int64, repo string) api.Rel
 	_, err = r.s.getJSON(ctx, call{method: http.MethodGet, path: wf, auth: authInstallation, account: rr.AccountID}, &info)
 	switch {
 	case statusOf(err) == http.StatusNotFound:
-		out.Problems = append(out.Problems, fmt.Sprintf("The relay workflow is not in %s. Add it as .github/workflows/%s on the default branch.", rr.FullName, model.RelayWorkflow))
+		added, ierr := r.installWorkflow(ctx, rr)
+		if added {
+			break // CI-Plane added it just now
+		}
+		if ierr != nil {
+			out.Problems = append(out.Problems, upper(ierr.Error())+".")
+		}
+		out.Problems = append(out.Problems, fmt.Sprintf("The relay workflow is not in %s. Add it as .github/workflows/%s on the default branch%s.", rr.FullName, model.RelayWorkflow, letAdd(rr)))
 		if branch, err := r.defaultBranch(ctx, rr); err == nil {
 			segs := strings.Split(branch, "/")
 			for i := range segs {
@@ -690,6 +706,72 @@ func (r *Relay) Check(ctx context.Context, accountID int64, repo string) api.Rel
 		out.Problems = append(out.Problems, fmt.Sprintf("The relay workflow in %s is disabled (%s). Enable it under Actions in the repository.", rr.FullName, info.State))
 	}
 	return out
+}
+
+// letAdd says how the app of a runner account may add the relay workflow
+// itself; "" for an app of the repository integration, which is installed
+// on more than the relay repository and gets no such right.
+func letAdd(rr relayRepo) string {
+	if !rr.account.Runners {
+		return ""
+	}
+	return fmt.Sprintf(", or give the GitHub App of %s \"Contents\" and \"Workflows\" (Read and write) at %s and accept them on its installation, so that CI-Plane adds it itself",
+		rr.account.Owner, appPermissionsURL(rr.account))
+}
+
+// installWorkflow writes the relay workflow into the repository of a pool,
+// on its default branch, when the app that starts its runs may: an app of a
+// runner account created now may write contents and workflows, and is
+// installed on the relay repository only. A file that is there already is
+// replaced only if it is not CI-Plane's. It reports whether CI-Plane added
+// or replaced it; false without an error when the app may not.
+func (r *Relay) installWorkflow(ctx context.Context, rr relayRepo) (bool, error) {
+	p, err := repoPath(rr.FullName)
+	if err != nil {
+		return false, err
+	}
+	var inst struct {
+		Permissions map[string]string `json:"permissions"`
+	}
+	if _, err := r.s.getJSON(ctx, call{method: http.MethodGet, path: p + "/installation", auth: authApp, account: rr.AccountID}, &inst); err != nil {
+		return false, passing(err)
+	}
+	if inst.Permissions["contents"] != "write" || inst.Permissions["workflows"] != "write" {
+		return false, nil
+	}
+	path := p + "/contents/.github/workflows/" + url.PathEscape(model.RelayWorkflow)
+	var cur struct {
+		SHA     string `json:"sha"`
+		Content string `json:"content"`
+	}
+	_, err = r.s.getJSON(ctx, call{method: http.MethodGet, path: path, auth: authInstallation, account: rr.AccountID}, &cur)
+	switch {
+	case statusOf(err) == http.StatusNotFound:
+		cur.SHA = "" // not there, or the repository is empty
+	case err != nil:
+		return false, passing(fmt.Errorf("GitHub could not say whether the relay workflow is in %s: %w", rr.FullName, err))
+	default:
+		have, _ := base64.StdEncoding.DecodeString(strings.ReplaceAll(cur.Content, "\n", ""))
+		if string(have) == RelayWorkflowYAML {
+			return false, nil
+		}
+	}
+	// Without a branch: the default branch, also in an empty repository.
+	body := map[string]any{
+		"message": "Add CI-Plane's relay workflow",
+		"content": base64.StdEncoding.EncodeToString([]byte(RelayWorkflowYAML)),
+	}
+	if cur.SHA != "" {
+		body["message"], body["sha"] = "Update CI-Plane's relay workflow", cur.SHA
+	}
+	if _, err := r.s.do(ctx, call{method: http.MethodPut, path: path, auth: authInstallation, account: rr.AccountID, body: body}); err != nil {
+		return false, passing(fmt.Errorf("CI-Plane could not add the relay workflow to %s: %w", rr.FullName, err))
+	}
+	r.mu.Lock()
+	delete(r.branches, rr.FullName) // an empty repository has its first branch now
+	r.mu.Unlock()
+	r.s.logf("relay: added the relay workflow to %s", rr.FullName)
+	return true, nil
 }
 
 // appPermissionsURL is the page where the permissions of an app are edited.

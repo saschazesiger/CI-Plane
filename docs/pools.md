@@ -77,8 +77,10 @@ In the interface, such jobs run on the pool as their worker.
    ([below](#-accounts-for-runners)): GitHub shows the app CI-Plane prepared, you create it and install it on the
    relay repository only.
 3. **Add a pool** on the **Pools** page: choose the provider, the relay repository and the [fields](#-fields).
-4. **Add the workflow**: **Add the workflow on GitHub** opens GitHub's editor with
-   `.github/workflows/ci-plane-relay.yml` filled in; commit it to the default branch. The file is
+4. **The workflow**: the app of an [account for runners](#-accounts-for-runners) adds
+   `.github/workflows/ci-plane-relay.yml` to the default branch itself, at the first **Check** or start, also in an
+   empty repository. Otherwise, or with the app of the repository integration, **Add the workflow on GitHub** opens
+   GitHub's editor with the file filled in; commit it to the default branch. The file is
    [`internal/github/relay-workflow.yml`](../internal/github/relay-workflow.yml).
 5. **Check** says *Ready*, or what is still missing: the tunnel, the app's permission, the workflow, or a disabled
    workflow.
@@ -99,12 +101,16 @@ from the [repository integration](github.md#-the-github-app), the accounts whose
 | | Repository integration (**Repositories**) | Account for runners (**Pools**) |
 |---|---|---|
 | What for | jobs arrive, runners are registered | runners of pools are started there |
-| Permissions of its app | *Actions*, *Metadata*, self-hosted runners or *Administration* | *Actions: read and write*, *Metadata: read*; on an organisation also *Administration: read-only*, to read the [billing](#-reading-githubs-billing) |
+| Permissions of its app | *Actions*, *Metadata*, self-hosted runners or *Administration* | *Actions: read and write*, *Metadata: read*, *Contents* and *Workflows: read and write* to add the relay workflow; on an organisation also *Administration: read-only*, to read the [billing](#-reading-githubs-billing) |
 | Webhook | `workflow_job` | none |
 | Its repositories | listed under **Repositories**, their jobs run on CI-Plane | listed under **Pools** only; CI-Plane runs none of their jobs |
 
 So you can connect any number of accounts to use their minutes, also accounts whose repositories never use CI-Plane,
-without giving CI-Plane more than the right to start one workflow there. Each gets its own private app, created with
+without giving CI-Plane more than the right to start one workflow there and to add it to the relay repository, the
+only repository the app is installed on. An app created before CI-Plane added the workflow itself lacks *Contents*
+and *Workflows*: give them to it on GitHub (*Settings → Developer settings → GitHub Apps → Edit → Permissions &
+events*, both *Read and write* under *Repository permissions*) and accept them on its installation, or add the
+workflow by hand. Each gets its own private app, created with
 the same two clicks as the integration's ([why one app per account](github.md#why-one-app-per-account)). Its
 repositories are read again every 30 minutes, or at once with the refresh button of the account; it has no webhook
 to say so.

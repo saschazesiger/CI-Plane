@@ -786,9 +786,10 @@ func TestRunnerManifestAndComplete(t *testing.T) {
 	if name, _ := m["name"].(string); len(name) > maxAppName || !strings.HasPrefix(name, "CI-Plane runners") {
 		t.Fatalf("name %q (%d)", name, len(name))
 	}
-	// It may start workflows and read the billing of the organisation,
-	// nothing else, and hears nothing from GitHub.
-	if perms := m["default_permissions"]; fmt.Sprint(perms) != fmt.Sprint(map[string]any{"actions": "write", "metadata": "read", "organization_administration": "read"}) {
+	// It may start workflows, add the relay workflow and read the billing
+	// of the organisation, nothing else, and hears nothing from GitHub.
+	if perms := m["default_permissions"]; fmt.Sprint(perms) != fmt.Sprint(map[string]any{"actions": "write", "contents": "write", "metadata": "read",
+		"organization_administration": "read", "workflows": "write"}) {
 		t.Fatalf("permissions %v", perms)
 	}
 	for _, k := range []string{"hook_attributes", "default_events"} {
@@ -848,7 +849,7 @@ func TestRunnerManifestAndComplete(t *testing.T) {
 	if err := json.Unmarshal([]byte(form2.Manifest), &m2); err != nil {
 		t.Fatal(err)
 	}
-	if perms := m2["default_permissions"]; fmt.Sprint(perms) != fmt.Sprint(map[string]any{"actions": "write", "metadata": "read"}) {
+	if perms := m2["default_permissions"]; fmt.Sprint(perms) != fmt.Sprint(map[string]any{"actions": "write", "contents": "write", "metadata": "read", "workflows": "write"}) {
 		t.Fatalf("permissions of a personal account %v", perms)
 	}
 	e.gh.conversions["code-r2"] = map[string]any{

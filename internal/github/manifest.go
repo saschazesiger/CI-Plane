@@ -91,7 +91,8 @@ func (s *Service) Manifest(org, publicURL, returnURL string) (api.ManifestForm, 
 // RunnerManifest implements api.GitHub: it prepares the app of a runner
 // account. That app only starts the relay workflow in repositories of its
 // owner, so that a pool can use the minutes of an account whose jobs
-// CI-Plane does not run. It may read and start workflows and nothing else:
+// CI-Plane does not run. It may read and start workflows, and write the
+// relay workflow into the repository it is installed on, and nothing else:
 // no webhook, no runners. On an organisation it may also read the
 // administration, which is what GitHub asks for to read the billing: the
 // usage and the budgets that pools can follow. A personal account has no
@@ -104,7 +105,9 @@ func (s *Service) RunnerManifest(org, returnURL string) (api.ManifestForm, error
 	if u, err := url.Parse(returnURL); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
 		return api.ManifestForm{}, fmt.Errorf("%q is not an address the browser can return to", returnURL)
 	}
-	perms := map[string]string{"actions": "write", "metadata": "read"}
+	// Contents and workflows to add the relay workflow to the repository
+	// itself: the app is installed on the relay repository only.
+	perms := map[string]string{"actions": "write", "metadata": "read", "contents": "write", "workflows": "write"}
 	if org != "" {
 		perms["organization_administration"] = "read"
 	}
