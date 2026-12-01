@@ -69,6 +69,9 @@ func (s *Service) PoolUsage(ctx context.Context, p model.Pool, year int, month t
 		return u, err
 	}
 	owner, _, _ := strings.Cut(p.Repo, "/")
+	if !a.Runners {
+		return u, fmt.Errorf("pools read their usage only through an account for runners: connect %s under Pools, Accounts for runners, and install its app on %s; the pool moves to it by itself", owner, p.Repo)
+	}
 	query := fmt.Sprintf("?year=%d&month=%d", year, int(month))
 	var c call
 	if a.IsOrg() {

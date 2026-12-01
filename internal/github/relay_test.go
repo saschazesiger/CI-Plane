@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/saschazesiger/CI-Plane/internal/api"
 	"github.com/saschazesiger/CI-Plane/internal/engine"
 	"github.com/saschazesiger/CI-Plane/internal/model"
 	"github.com/saschazesiger/CI-Plane/internal/store"
@@ -265,13 +266,8 @@ type relayEnv struct {
 
 func newRelayEnv(t *testing.T, private bool) *relayEnv {
 	e := newEnv(t)
-	e.addApp(1, "acme", "Organization", 77, "s")
+	e.addRunnerApp(1, "acme", "ci-plane-acme", 77, model.Repo{ID: 555, FullName: "acme/relay", Private: private})
 	f := newRelayFake(t, e)
-	if err := e.st.Tx(func(tx *store.Tx) error {
-		return tx.UpsertRepo(model.Repo{ID: 555, AccountID: 1, FullName: "acme/relay", Private: private, Enabled: true})
-	}); err != nil {
-		t.Fatal(err)
-	}
 	e.s.APIURL = f.srv.URL
 	re := &relayEnv{env: e, fake: f, url: "https://ci.example"}
 	re.relay = NewRelay(e.s, func() string { return re.url })
@@ -616,7 +612,7 @@ func TestRelayErrorsSayWhatToDo(t *testing.T) {
 	if err := public.relay.Start(ctx, model.Worker{}, spec); err == nil || !strings.Contains(err.Error(), "public") {
 		t.Errorf("public repository: %v", err)
 	}
-	if p := re.relay.Check(ctx, 0, "acme/unknown").Problems; len(p) != 1 || !strings.Contains(p[0], "install the GitHub App of acme") {
+	if p := re.relay.Check(ctx, 0, "acme/unknown").Problems; len(p) != 1 || !strings.Contains(p[0], "install its app on acme/unknown") {
 		t.Errorf("check of an unknown repository: %v", p)
 	}
 	noMachine := spec
@@ -673,73 +669,72 @@ func TestRelayListKeepsOtherRepositoriesWhenOneCannotBeAsked(t *testing.T) {
 	}
 }
 
-// A pool on a runner account: its runs are started with the token of the
-// runner app and only that app's runs collect its runners, although the app
-// of the integration sees the same repository.
-func TestRelayOnARunnerAccount(t *testing.T) {
-	re := newRelayEnv(t, true) // the integration app 1, ci-plane-acme, installation 77, sees acme/relay
-	re.addRunnerApp(2, "acme", "ci-plane-runners-acme", 99, model.Repo{ID: 555, FullName: "acme/relay", Private: true})
-	re.relay.Script = func(spec engine.RunnerSpec) string { return "start " + spec.Name }
+// Pools start their runners only through accounts for runners: a pool on
+// an app of the repository integration, or of an earlier version without an
+// app, uses the account for runners that sees its repository, and nothing
+// else.
+func TestRelayOnlyThroughRunnerAccounts(t *testing.T) {
+	re := newRelayEnv(t, true) // the runner app 1, ci-plane-acme, installation 77, sees acme/relay
+	must(t, re.st.Tx(func(tx *store.Tx) error {
+		if err := tx.SaveAccount(model.Account{ID: 3, Slug: "ci-plane-integration", Owner: "acme", OwnerType: "Organization", InstallationID: 88, Enabled: true}); err != nil {
+			return err
+		}
+		return tx.UpsertRepo(model.Repo{ID: 555, AccountID: 3, FullName: "acme/relay", Private: true, Enabled: true})
+	}))
+	for i, acc := range []int64{3, 0} {
+		name := fmt.Sprintf("ci-plane-abc123-github-hosted-3%d", i)
+		if err := re.relay.Start(ctx, model.Worker{}, engine.RunnerSpec{Repo: "acme/relay", Machine: "ubuntu-latest", Name: name, JITConfig: "J", RelayAccount: acc}); err != nil {
+			t.Fatal(err)
+		}
+		if got := re.fake.dispatchedBy(i); got != "77" {
+			t.Fatalf("pool on account %d dispatched with installation %q, want the runner app's 77", acc, got)
+		}
+	}
+	// Without an account for runners that sees the repository, nothing
+	// starts, and the error says what to do.
+	must(t, re.st.Tx(func(tx *store.Tx) error { return tx.SetRunnerRepos(1, nil) }))
+	err := re.relay.Start(ctx, model.Worker{}, engine.RunnerSpec{Repo: "acme/relay", Machine: "ubuntu-latest", Name: "ci-plane-abc123-github-hosted-39", JITConfig: "J", RelayAccount: 3})
+	if err == nil || !strings.Contains(err.Error(), "connect acme under Pools, Accounts for runners") {
+		t.Fatalf("without an account for runners: %v", err)
+	}
+}
 
-	mine := "ci-plane-abc123-github-hosted-21"
-	if err := re.relay.Start(ctx, model.Worker{}, engine.RunnerSpec{Repo: "acme/relay", Machine: "ubuntu-latest", Name: mine, JITConfig: "SECRETJIT-21", RelayAccount: 2}); err != nil {
-		t.Fatal(err)
-	}
-	if got := re.fake.dispatchedBy(0); got != "99" {
-		t.Fatalf("dispatched with the token of installation %q, want the runner app's 99", got)
-	}
-	// A pool on the integration app in the same repository.
-	theirs := "ci-plane-abc123-github-hosted-22"
-	if err := re.relay.Start(ctx, model.Worker{}, engine.RunnerSpec{Repo: "acme/relay", Machine: "ubuntu-latest", Name: theirs, JITConfig: "SECRETJIT-22", RelayAccount: 1}); err != nil {
-		t.Fatal(err)
-	}
-	if got := re.fake.dispatchedBy(1); got != "77" {
-		t.Fatalf("dispatched with the token of installation %q, want the integration app's 77", got)
-	}
-	// A pool of an earlier version (no account) goes through the integration, as before.
-	legacy := "ci-plane-abc123-github-hosted-23"
-	if err := re.relay.Start(ctx, model.Worker{}, engine.RunnerSpec{Repo: "acme/relay", Machine: "ubuntu-latest", Name: legacy, JITConfig: "SECRETJIT-23"}); err != nil {
-		t.Fatal(err)
-	}
-	if got := re.fake.dispatchedBy(2); got != "77" {
-		t.Fatalf("legacy pool dispatched with installation %q, want 77", got)
-	}
-
-	asRunnerApp := func(c map[string]any) { c["actor"] = "ci-plane-runners-acme[bot]" }
-	// The integration app sees the repository too, but did not start run
-	// 9001: no runner of its own waits for the run (404). An app CI-Plane
-	// does not know is refused outright (403).
-	if code, out := re.collect(re.fake.token(nil)); code != 404 || out["jitconfig"] != "" {
-		t.Fatalf("collected by the integration app: %d %v", code, out)
-	}
-	if code, out := re.collect(re.fake.token(func(c map[string]any) { c["actor"] = "someone-else[bot]" })); code != 403 {
-		t.Fatalf("collected by an unknown app: %d %v", code, out)
-	}
-	// The runner app's run does, and the refusals did not use it up.
-	if code, out := re.collect(re.fake.token(asRunnerApp)); code != 200 || out["jitconfig"] != "SECRETJIT-21" || out["runner"] != mine {
-		t.Fatalf("collect by the runner app: %d %v", code, out)
-	}
-	// The other way round: the runner app gets nothing of a run the integration started.
-	if code, out := re.collect(re.fake.token(func(c map[string]any) { asRunnerApp(c); c["run_id"] = "9002" })); code != 404 || out["jitconfig"] != "" {
-		t.Fatalf("runner app collected the integration's runner: %d %v", code, out)
-	}
-	if code, out := re.collect(re.fake.token(func(c map[string]any) { c["run_id"] = "9002" })); code != 200 || out["jitconfig"] != "SECRETJIT-22" {
-		t.Fatalf("collect by the integration app: %d %v", code, out)
-	}
-
-	// The runs of both apps show, each listed with its own app.
-	list, err := re.relay.List(ctx, model.Worker{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	running := map[string]bool{}
-	for _, c := range list {
-		running[c.Runner] = c.Running
-	}
-	if !running[mine] || !running[theirs] || !running[legacy] {
-		t.Fatalf("list: %+v", list)
-	}
-	if err := re.relay.Remove(ctx, model.Worker{}, mine); err != nil || re.fake.cancels != 1 {
-		t.Fatalf("remove: %v, %d cancels", err, re.fake.cancels)
-	}
+// A pool on an app of the repository integration moves to the account for
+// runners that sees its repository, with the token that reads its billing.
+func TestPoolsMoveToAccountsForRunners(t *testing.T) {
+	re := newRelayEnv(t, true) // the runner app 1 sees acme/relay
+	var pool, other model.Pool
+	must(t, re.st.Tx(func(tx *store.Tx) error {
+		if err := tx.SaveAccount(model.Account{ID: 3, Slug: "ci-plane-integration", Owner: "acme", OwnerType: "Organization", InstallationID: 88, Enabled: true}); err != nil {
+			return err
+		}
+		if err := re.box.Put(tx, api.UsageTokenName(3), []byte("ghp_enterprise")); err != nil {
+			return err
+		}
+		var err error
+		if pool, err = tx.AddPool(model.Pool{Name: "GitHub", Kind: model.PoolGitHub, AccountID: 3, Repo: "acme/relay", Tier: 2, Enabled: true, Max: 5,
+			Standard: "ubuntu-latest", Fails: 3, PausedUntil: 1 << 50, PauseReason: "x", Usage: model.PoolUsage{At: 5, Error: "Not Found"}}); err != nil {
+			return err
+		}
+		other, err = tx.AddPool(model.Pool{Name: "Elsewhere", Kind: model.PoolGitHub, AccountID: 3, Repo: "acme/other", Tier: 2, Enabled: true, Max: 5, Standard: "ubuntu-latest"})
+		return err
+	}))
+	must(t, re.s.adoptPools())
+	_ = re.st.View(func(tx *store.Tx) error {
+		p, _ := tx.Pool(pool.ID)
+		if p.AccountID != 1 || p.Fails != 0 || p.PausedUntil != 0 || p.Usage.At != 0 || p.Usage.Error != "" {
+			t.Errorf("moved: %+v", p)
+		}
+		if tok, err := re.box.Get(tx, api.UsageTokenName(1)); err != nil || string(tok) != "ghp_enterprise" {
+			t.Errorf("token: %q %v", tok, err)
+		}
+		if o, _ := tx.Pool(other.ID); o.AccountID != 3 {
+			t.Errorf("a pool whose repository no account for runners sees stays: %+v", o)
+		}
+		evs, _ := tx.Events(store.EventFilter{})
+		if len(evs) != 1 || !strings.Contains(evs[0].Message, "GitHub now starts its runners through the account for runners acme") {
+			t.Errorf("events: %+v", evs)
+		}
+		return nil
+	})
 }

@@ -33,8 +33,9 @@ function appText(p, d) {
     return a.connected ? `The API token of your CircleCI account${a.login ? `, ${a.login}` : ''}` : 'The API token of CircleCI stored for this pool';
   }
   const r = (d.repos || []).find((x) => x.accountId === p.accountId && x.fullName.toLowerCase() === p.repo.toLowerCase());
-  if (r) return r.runners ? `The app of ${r.owner}, an account for runners` : `The app of ${r.owner}, of the repository integration`;
-  return p.accountId ? 'An app CI-Plane does not see any more' : 'The app of the repository integration that sees the repository';
+  if (r) return `The app of ${r.owner}, an account for runners`;
+  const owner = (p.repo || '').split('/')[0];
+  return `No account for runners sees this repository: connect ${owner} under Accounts for runners, and the pool moves to it by itself`;
 }
 
 const RELAY_FILE = '.github/workflows/ci-plane-relay.yml';

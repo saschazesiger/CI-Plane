@@ -65,13 +65,10 @@ func TestPools(t *testing.T) {
 		}
 	}
 	must(r.st.Tx(func(tx *store.Tx) error {
-		if err := tx.SaveAccount(model.Account{ID: 1, Owner: "acme", OwnerType: "Organization", InstallationID: 5, Enabled: true}); err != nil {
+		if err := tx.SaveRunnerAccount(model.Account{ID: 1, Slug: "ci-plane-runners-acme", Owner: "acme", OwnerType: "Organization", InstallationID: 5}); err != nil {
 			return err
 		}
-		if err := tx.UpsertRepo(model.Repo{ID: 7, AccountID: 1, FullName: "acme/relay", Private: true}); err != nil {
-			return err
-		}
-		if err := tx.UpsertRepo(model.Repo{ID: 8, AccountID: 1, FullName: "acme/site", Private: false}); err != nil {
+		if err := tx.SetRunnerRepos(1, []model.Repo{{ID: 7, FullName: "acme/relay", Private: true}, {ID: 8, FullName: "acme/site", Private: false}}); err != nil {
 			return err
 		}
 		_, err := tx.AddWorker(model.Worker{Name: "alpha", Host: "alpha.test", Port: 22, User: "ci-plane", Tier: 1, Enabled: true})
@@ -93,7 +90,7 @@ func TestPools(t *testing.T) {
 		}
 	}
 	bad = r.expect(r.local_("POST", "/api/pools", map[string]any{"name": "GitHub", "repo": "acme/other", "standard": "ci-plane", "large": "size-l"}), 400)
-	if !strings.Contains(bad.raw, "does not see this repository") || strings.Count(bad.raw, "CI-Plane's own runners") < 2 {
+	if !strings.Contains(bad.raw, "Connect acme under Pools, Accounts for runners") || strings.Count(bad.raw, "CI-Plane's own runners") < 2 {
 		t.Fatalf("unknown repository, own labels: %s", bad.raw)
 	}
 
@@ -218,9 +215,10 @@ func TestRunnerAccountsAndTheirPools(t *testing.T) {
 		len(pools) != 1 || pools[0] != "Minutes" {
 		t.Fatalf("runner account: %s", list.raw)
 	}
-	// The pools page offers the repositories of both, each with its app.
+	// The pools page offers the repositories of the accounts for runners
+	// only: those of the repository integration are for its jobs.
 	pl := r.expect(r.local_("GET", "/api/pools", nil), 200)
-	if rs := pl.body["repos"].([]any); len(rs) != 2 || rs[0].(map[string]any)["runners"] != true || rs[1].(map[string]any)["accountId"] != float64(1) {
+	if rs := pl.body["repos"].([]any); len(rs) != 1 || rs[0].(map[string]any)["runners"] != true || rs[0].(map[string]any)["accountId"] != float64(2) {
 		t.Fatalf("pool repos: %s", pl.raw)
 	}
 

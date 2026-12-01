@@ -93,9 +93,8 @@ they start from. Everything else happens by itself.
 
 4. **Check** says *Ready*, or what is still missing: the tunnel, the app's permission, or a disabled workflow.
 
-An app of an account for runners created before CI-Plane added the workflow itself, or a pool through the app of
-the repository integration, cannot commit the file: **Add the workflow on GitHub** opens GitHub's editor with it
-filled in. Pools of Blacksmith and other providers of GitHub Actions runners, which earlier versions offered, keep
+An app of an account for runners created before CI-Plane added the workflow itself cannot commit the file: **Add
+the workflow on GitHub** opens GitHub's editor with it filled in. Pools of Blacksmith and other providers of GitHub Actions runners, which earlier versions offered, keep
 working and can still be changed.
 
 The workflow needs CI-Plane's public address, which the [Cloudflare tunnel](cloudflare.md) provides; while the tunnel
@@ -128,9 +127,12 @@ the same two clicks as the integration's ([why one app per account](github.md#wh
 repositories are read again every 30 minutes, or at once with the refresh button of the account; it has no webhook
 to say so.
 
-Pools of earlier versions start their runs through the app of the repository integration that sees their relay
-repository, and keep doing so; such repositories are offered in the pool's dialog too. An account that a pool uses
-cannot be removed: choose another repository for the pool, or remove the pool, first.
+**The two are kept apart.** The repositories of the repository integration are for the jobs CI-Plane runs, and only
+for them; pools start their runners, commit their files and read their billing only through accounts for runners,
+and offer only their repositories. A pool of an earlier version that used an app of the repository integration takes
+no jobs and says so, until an account for runners sees its repository: then it moves there by itself, at the next
+reading of that account's repositories, with the token that reads its billing, and a pause after failed starts ends.
+An account that a pool uses cannot be removed: choose another repository for the pool, or remove the pool, first.
 
 ## ⭕ CircleCI
 

@@ -214,18 +214,72 @@ func (r *Relay) find(accountID, id int64, name string) (relayRepo, error) {
 }
 
 // repo is the repository of a pool, checked for starting runners in it.
+// Pools start their runners only through the apps of accounts for runners,
+// never through those of the repository integration, which are for the
+// jobs CI-Plane runs: a pool of another app, or of an earlier version
+// without one, uses the account for runners that sees its repository.
 func (r *Relay) repo(accountID int64, name string) (relayRepo, error) {
 	if name == "" {
 		return relayRepo{}, errors.New("the pool has no repository; choose one on the Pools page")
 	}
 	rr, err := r.find(accountID, 0, name)
-	if err != nil {
+	switch {
+	case err == nil && rr.account.Runners:
+	case err != nil && r.isRunnerAccount(accountID):
 		return rr, err
+	default:
+		alt, ok := r.runnerApp(name)
+		if ok {
+			// The pool moves there for good, with what reads its billing.
+			if err := r.s.adoptPools(); err != nil {
+				r.s.logf("relay: move pools to accounts for runners: %v", err)
+			}
+		}
+		if !ok {
+			return relayRepo{}, fmt.Errorf("pools start their runners only through an account for runners: connect %s under Pools, Accounts for runners, and install its app on %s; the pool moves to it by itself",
+				ownerOf(name), name)
+		}
+		rr = alt
 	}
 	if !rr.Private {
 		return rr, fmt.Errorf("the repository %s is public; use a private one for a pool, because its runs show the names of your runners", rr.FullName)
 	}
 	return rr, nil
+}
+
+func (r *Relay) isRunnerAccount(id int64) bool {
+	if id == 0 {
+		return false
+	}
+	err := r.s.st.View(func(tx *store.Tx) error {
+		_, err := tx.RunnerAccount(id)
+		return err
+	})
+	return err == nil
+}
+
+// runnerApp finds the account for runners whose app sees a repository.
+func (r *Relay) runnerApp(name string) (relayRepo, bool) {
+	var out relayRepo
+	_ = r.s.st.View(func(tx *store.Tx) error {
+		accs, err := tx.RunnerAccounts()
+		if err != nil {
+			return err
+		}
+		for _, a := range accs {
+			repos, err := tx.RunnerRepos(a.ID)
+			if err != nil {
+				return err
+			}
+			for _, p := range repos {
+				if strings.EqualFold(p.FullName, name) && a.InstallationID != 0 && out.ID == 0 {
+					out = relayRepo{Repo: p, account: a}
+				}
+			}
+		}
+		return nil
+	})
+	return out, out.ID != 0
 }
 
 func ownerOf(full string) string {

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/saschazesiger/CI-Plane/internal/api"
 	"github.com/saschazesiger/CI-Plane/internal/model"
 	"github.com/saschazesiger/CI-Plane/internal/store"
 )
@@ -126,7 +127,79 @@ func (s *Service) sync(ctx context.Context, accountID int64) error {
 			break
 		}
 	}
-	return s.st.Tx(func(tx *store.Tx) error { return setInstallation(tx, inst.ID, repos, true) })
+	if err := s.st.Tx(func(tx *store.Tx) error { return setInstallation(tx, inst.ID, repos, true) }); err != nil {
+		return err
+	}
+	if acc.Runners {
+		return s.adoptPools()
+	}
+	return nil
+}
+
+// adoptPools moves the pools that start their runners through an app of the
+// repository integration, or through none (earlier versions), to the
+// account for runners that sees their repository: pools start their
+// runners only through accounts for runners. The token that reads the
+// billing goes with them, and a pause after failed starts ends.
+func (s *Service) adoptPools() error {
+	return s.st.Tx(func(tx *store.Tx) error {
+		pools, err := tx.Pools()
+		if err != nil {
+			return err
+		}
+		accs, err := tx.RunnerAccounts()
+		if err != nil {
+			return err
+		}
+		byRepo := map[string]model.Account{}
+		for _, a := range accs {
+			if a.InstallationID == 0 {
+				continue
+			}
+			repos, err := tx.RunnerRepos(a.ID)
+			if err != nil {
+				return err
+			}
+			for _, r := range repos {
+				if _, ok := byRepo[strings.ToLower(r.FullName)]; !ok && r.Private {
+					byRepo[strings.ToLower(r.FullName)] = a
+				}
+			}
+		}
+		for _, p := range pools {
+			if p.Repo == "" {
+				continue
+			}
+			if _, err := tx.RunnerAccount(p.AccountID); err == nil {
+				continue // already on an account for runners
+			}
+			a, ok := byRepo[strings.ToLower(p.Repo)]
+			if !ok {
+				continue
+			}
+			if p.AccountID != 0 {
+				if tok, err := s.box.Get(tx, api.UsageTokenName(p.AccountID)); err == nil && len(tok) > 0 {
+					if _, err := s.box.Get(tx, api.UsageTokenName(a.ID)); err != nil {
+						if err := s.box.Put(tx, api.UsageTokenName(a.ID), tok); err != nil {
+							return err
+						}
+					}
+				}
+			}
+			p.AccountID = a.ID
+			p.Fails, p.PausedUntil, p.PauseReason = 0, 0, ""
+			p.Usage = model.PoolUsage{} // read again, through the new app
+			if err := tx.SavePool(p); err != nil {
+				return err
+			}
+			if _, err := tx.AddEvent(model.Event{At: s.now().UnixMilli(), Level: model.LevelInfo, Kind: "pool.moved",
+				Message: fmt.Sprintf("%s now starts its runners through the account for runners %s", p.Name, a.Owner), WorkerID: p.WorkerID()}); err != nil {
+				return err
+			}
+			s.logf("github: pool %s moved to the account for runners %s", p.Name, a.Owner)
+		}
+		return nil
+	})
 }
 
 // keepRepos deletes the repositories of an account that are not in keep.

@@ -145,11 +145,11 @@ func poolAccount(tx *store.Tx, id int64) (model.Account, bool) {
 	if id == 0 {
 		return model.Account{}, false
 	}
+	// Pools use accounts for runners only; those of the repository
+	// integration are for the jobs CI-Plane runs.
 	a, err := tx.RunnerAccount(id)
 	if err != nil {
-		if a, err = tx.Account(id); err != nil {
-			return model.Account{}, false
-		}
+		return model.Account{}, false
 	}
 	return a, true
 }
@@ -184,8 +184,8 @@ type relayRepoView struct {
 	HasUsageToken bool   `json:"hasUsageToken"`
 }
 
-// relayRepos are the repositories pools can use: those of the runner
-// accounts first, then those of the repository integration.
+// relayRepos are the repositories pools can use: those of the accounts for
+// runners, never those of the repository integration.
 func relayRepos(tx *store.Tx) ([]relayRepoView, error) {
 	out := []relayRepoView{}
 	runnerAccs, err := tx.RunnerAccounts()
@@ -199,23 +199,6 @@ func relayRepos(tx *store.Tx) ([]relayRepoView, error) {
 		}
 		for _, p := range repos {
 			out = append(out, relayRepoView{AccountID: a.ID, Owner: a.Owner, Runners: true, FullName: p.FullName, Private: p.Private})
-		}
-	}
-	accs, err := tx.Accounts()
-	if err != nil {
-		return nil, err
-	}
-	owner := map[int64]string{}
-	for _, a := range accs {
-		owner[a.ID] = a.Owner
-	}
-	repos, err := tx.Repos(0)
-	if err != nil {
-		return nil, err
-	}
-	for _, p := range repos {
-		if o, ok := owner[p.AccountID]; ok {
-			out = append(out, relayRepoView{AccountID: p.AccountID, Owner: o, FullName: p.FullName, Private: p.Private})
 		}
 	}
 	return out, nil
@@ -550,16 +533,16 @@ func checkRepo(tx *store.Tx, p model.Pool, errs map[string]string) error {
 		owner, _, _ := strings.Cut(p.Repo, "/")
 		switch {
 		case p.AccountID == 0:
-			errs["repo"] = fmt.Sprintf("CI-Plane does not see this repository. Install the GitHub App of %s on it, then try again.", owner)
+			errs["repo"] = fmt.Sprintf("Connect %s under Pools, Accounts for runners, and choose this repository for its app, then try again.", owner)
 		case app == "":
-			errs["repo"] = "Connect the GitHub account that owns the repository under Accounts, and choose the repository for its app."
+			errs["repo"] = fmt.Sprintf("Connect %s under Pools, Accounts for runners, and choose this repository for its app, then try again.", owner)
 		default:
 			errs["repo"] = fmt.Sprintf("The app of %s does not see this repository. Choose it for the app with \"Choose repositories on GitHub\", then try again.", app)
 		}
 		for _, o := range repos {
-			// A pool of an earlier version has no account: any app of the
-			// repository integration that sees the repository starts it.
-			if !strings.EqualFold(o.FullName, p.Repo) || (o.AccountID != p.AccountID && (p.AccountID != 0 || o.Runners)) {
+			// A pool without an account takes the account for runners that
+			// sees the repository (storePool notes which).
+			if !strings.EqualFold(o.FullName, p.Repo) || (o.AccountID != p.AccountID && p.AccountID != 0) {
 				continue
 			}
 			delete(errs, "repo")
@@ -800,6 +783,19 @@ func (s *Server) storePool(w http.ResponseWriter, r *http.Request, id int64, req
 		}
 		tier, before := p.Tier, p
 		req.apply(&p)
+		if p.AccountID == 0 && p.Repo != "" {
+			// The account for runners whose app sees the repository.
+			repos, err := relayRepos(tx)
+			if err != nil {
+				return err
+			}
+			for _, o := range repos {
+				if strings.EqualFold(o.FullName, p.Repo) {
+					p.AccountID = o.AccountID
+					break
+				}
+			}
+		}
 		if id == 0 {
 			if err := poolDefaults(tx, &p, req); err != nil {
 				return err

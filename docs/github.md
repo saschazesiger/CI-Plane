@@ -27,12 +27,11 @@ because GitHub only sends webhooks to an https address.
 | Runners are registered on | the organisation | each repository |
 
 *Actions: write* is what lets CI-Plane have GitHub run a job again whose worker was lost
-([Reliability](reliability.md#-a-job-whose-worker-is-lost)), and start the relay workflow of a
-[pool](pools.md) in its relay repository. An app that was created by an earlier version of
+([Reliability](reliability.md#-a-job-whose-worker-is-lost)). Pools do not use these apps: they have
+[accounts for runners](pools.md#-accounts-for-runners) of their own. An app that was created by an earlier version of
 CI-Plane only has *read*. To change it once: open the app on GitHub (*Settings → Developer settings → GitHub Apps →
 Edit*), set **Actions** to *Read and write* under *Permissions & events*, save, and accept the new permission where
-GitHub asks for it (the installation's page). Everything else works without it; **Check** on a pool says when it is
-missing.
+GitHub asks for it (the installation's page). Everything else works without it.
 
 On an organisation, runners are registered on the organisation and join its **Default** runner group. Personal
 accounts have no organisation-level runners, so CI-Plane registers them on each repository, which GitHub only allows
