@@ -78,6 +78,9 @@ type poolView struct {
 	// HasCircleToken says whether an API token of CircleCI is stored for a
 	// pool on CircleCI.
 	HasCircleToken bool `json:"hasCircleToken"`
+	// CircleAccount is the login of the account of CircleCI a pool on
+	// CircleCI uses.
+	CircleAccount string `json:"circleAccount"`
 }
 
 func poolName(tx *store.Tx, workerID int64) string {
@@ -127,7 +130,15 @@ func (s *Server) poolViews(tx *store.Tx, now int64) ([]poolView, error) {
 			v.OwnerType = a.OwnerType
 		}
 		v.HasUsageToken = s.hasUsageToken(tx, p.AccountID)
-		v.HasCircleToken = p.IsCircleCI() && (s.hasCircleToken(tx, p.ID) || s.circleAccount(tx).Connected)
+		if p.IsCircleCI() {
+			list, err := s.circleAccounts(tx)
+			if err != nil {
+				return nil, err
+			}
+			a, ok := CircleAccountFor(list, p.CircleCI.AccountID, circleProject(p))
+			v.HasCircleToken = s.hasCircleToken(tx, p.ID) || ok
+			v.CircleAccount = a.Login
+		}
 		if v.Usage.Machines == nil {
 			v.Usage.Machines = []model.MachineUsage{}
 		}
@@ -212,7 +223,7 @@ func (s *Server) listPools(w http.ResponseWriter, r *http.Request) {
 		// CircleCIConfig is the file to add to the project of one.
 		CircleCI       bool            `json:"circleci"`
 		CircleCIConfig string          `json:"circleciConfig"`
-		CircleAccount  circleAccount   `json:"circleciAccount"`
+		CircleAccounts []CircleAccount `json:"circleciAccounts"`
 		RunLimits      []int           `json:"circleciRunLimits"`
 		PublicURL      string          `json:"publicUrl"` // empty: runs could not reach CI-Plane
 		Presets        []poolPreset    `json:"presets"`
@@ -236,7 +247,9 @@ func (s *Server) listPools(w http.ResponseWriter, r *http.Request) {
 		if resp.Repos, err = relayRepos(tx); err != nil {
 			return err
 		}
-		resp.CircleAccount = s.circleAccount(tx)
+		if resp.CircleAccounts, err = s.circleAccounts(tx); err != nil {
+			return err
+		}
 		for i, o := range resp.Repos {
 			if a, ok := poolAccount(tx, o.AccountID); ok {
 				resp.Repos[i].OwnerType = a.OwnerType
@@ -284,6 +297,9 @@ type poolReq struct {
 	Branch       *string `json:"branch"`
 	RunLimitMin  *int    `json:"runLimitMin"`
 	CircleToken  *string `json:"circleToken"`
+	// CircleAccountID is the account of CircleCI the pool uses; 0: the one
+	// that sees the organisation of its project.
+	CircleAccountID *int64 `json:"circleAccountId"`
 }
 
 func (q poolReq) apply(p *model.Pool) {
@@ -321,6 +337,9 @@ func (q poolReq) apply(p *model.Pool) {
 	str(&p.CircleCI.DefinitionID, q.DefinitionID)
 	str(&p.CircleCI.Branch, q.Branch)
 	num(&p.RunLimitMin, q.RunLimitMin)
+	if q.CircleAccountID != nil {
+		p.CircleCI.AccountID = *q.CircleAccountID
+	}
 	p.CircleCI.Project = strings.Trim(p.CircleCI.Project, "/")
 	p.CircleCI.DefinitionID = strings.ToLower(p.CircleCI.DefinitionID)
 	if !p.IsCircleCI() {
@@ -650,11 +669,21 @@ func newPool() model.Pool {
 // is saved: its ids, or what is wrong.
 type circleLookup struct {
 	project model.CircleCIPool
-	token   string // a new token to store
-	login   string // the CircleCI login of a new token, which becomes the account's
-	field   string // the field an error belongs to
+	token   string        // a new token to store, as an account of CircleCI
+	who     CircleAccount // the person of CircleCI of that token
+	account int64         // the account of CircleCI whose token was used; 0 with a new token
+	field   string        // the field an error belongs to
 	err     string
 	done    bool
+}
+
+// circleProject is the slug of the project of a pool on CircleCI, also
+// before it is set up: that of its repository.
+func circleProject(p model.Pool) string {
+	if p.CircleCI.Project == "" && p.Repo != "" {
+		return "gh/" + p.Repo
+	}
+	return p.CircleCI.Project
 }
 
 // circleConfigOurs reports whether a CircleCI config is one CI-Plane wrote,
@@ -703,9 +732,17 @@ func (s *Server) lookupCircle(ctx context.Context, id int64, req poolReq) circle
 	case token == "" && s.d.Box != nil:
 		_ = s.d.Store.View(func(tx *store.Tx) error {
 			if b, err := s.d.Box.Get(tx, CircleCITokenName(id)); err == nil && id != 0 && len(b) > 0 {
-				token = string(b)
-			} else if b, err := s.d.Box.Get(tx, CircleCIAccountName); err == nil {
-				token = string(b)
+				token = string(b) // of an earlier version: the pool's own
+				return nil
+			}
+			list, err := CircleAccounts(tx)
+			if err != nil {
+				return err
+			}
+			if a, ok := CircleAccountFor(list, p.CircleCI.AccountID, circleProject(p)); ok {
+				if b, err := s.d.Box.Get(tx, CircleCIAccountTokenName(a.ID)); err == nil {
+					token, out.account = string(b), a.ID
+				}
 			}
 			return nil
 		})
@@ -715,7 +752,7 @@ func (s *Server) lookupCircle(ctx context.Context, id int64, req poolReq) circle
 		return out
 	}
 	c, b := p.CircleCI, before.CircleCI
-	same := before.IsCircleCI() && b.ProjectID != "" && c.DefinitionID == b.DefinitionID && c.Branch == b.Branch
+	same := before.IsCircleCI() && b.ProjectID != "" && c.DefinitionID == b.DefinitionID && c.Branch == b.Branch && c.AccountID == b.AccountID
 	if byRepo {
 		same = same && p.Repo == before.Repo && p.AccountID == before.AccountID
 	} else {
@@ -735,11 +772,11 @@ func (s *Server) lookupCircle(ctx context.Context, id int64, req poolReq) circle
 		return out
 	}
 	if out.token != "" {
-		login, err := s.d.CircleCI.Me(ctx, out.token)
+		who, err := s.d.CircleCI.Me(ctx, out.token)
 		if err != nil {
 			return fail("circleToken", err)
 		}
-		out.login = login
+		out.who = who
 	}
 	var looked model.CircleCIPool
 	var err error
@@ -830,7 +867,13 @@ func (s *Server) storePool(w http.ResponseWriter, r *http.Request, id int64, req
 			case circle.err != "" && errs[circle.field] == "":
 				errs[circle.field] = circle.err
 			case circle.done:
+				// The account chosen, or the one whose token was used.
+				acc := p.CircleCI.AccountID
+				if acc == 0 {
+					acc = circle.account
+				}
 				p.CircleCI = circle.project
+				p.CircleCI.AccountID = acc
 			case p.CircleCI.ProjectID == "" && len(errs) == 0:
 				errs["project"] = "CircleCI could not be asked about the project. Try again."
 			}
@@ -899,12 +942,20 @@ func (s *Server) storePool(w http.ResponseWriter, r *http.Request, id int64, req
 		}
 		switch {
 		case p.IsCircleCI() && circle.token != "":
-			// A token entered in a pool is the account's: every pool on
-			// CircleCI uses it, unless it has one of its own from before.
+			// A token entered in a pool is an account of CircleCI, which
+			// other pools may use too.
 			if err := s.d.Box.Drop(tx, CircleCITokenName(p.ID)); err != nil {
 				return err
 			}
-			return s.saveCircleAccount(tx, circle.token, circle.login)
+			acc, err := s.saveCircleAccount(tx, circle.token, circle.who)
+			if err != nil {
+				return err
+			}
+			if p.CircleCI.AccountID != acc {
+				p.CircleCI.AccountID = acc
+				return tx.SavePool(p)
+			}
+			return nil
 		case !p.IsCircleCI() && s.d.Box != nil:
 			return s.d.Box.Drop(tx, CircleCITokenName(p.ID))
 		}

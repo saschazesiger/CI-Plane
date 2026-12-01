@@ -476,6 +476,10 @@ type CircleCIPool struct {
 	// tokens of its jobs name them.
 	OrgID     string `json:"orgId"`
 	ProjectID string `json:"projectId"`
+	// AccountID is the account of CircleCI (api.CircleAccount) whose token
+	// sets the project up and starts its pipelines; 0: the one that sees
+	// the project's organisation.
+	AccountID int64 `json:"accountId"`
 }
 
 // IsCircleCI reports whether the pool runs its runners on CircleCI.

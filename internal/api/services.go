@@ -5,12 +5,15 @@ import (
 	"github.com/saschazesiger/Z-Dash/server/cloudflare"
 
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/saschazesiger/CI-Plane/internal/engine"
 	"github.com/saschazesiger/CI-Plane/internal/model"
+	"github.com/saschazesiger/CI-Plane/internal/store"
 )
 
 // The three services below are what the interface needs from the packages
@@ -134,21 +137,127 @@ type CircleCI interface {
 	Lookup(ctx context.Context, project model.CircleCIPool, token string) (model.CircleCIPool, error)
 	// Config is the .circleci/config.yml to add to the project of a pool.
 	Config() string
-	// Me checks a token and returns the login it belongs to; its error
-	// says what to do.
-	Me(ctx context.Context, token string) (string, error)
+	// Me checks a token and returns the person of CircleCI it belongs to,
+	// with the organisations it sees (Login, Orgs); its error says what to
+	// do.
+	Me(ctx context.Context, token string) (CircleAccount, error)
 	// Setup sets up a repository of GitHub (owner/name) as a project on
 	// CircleCI, if it is not one yet, and returns it with its ids. Its
 	// error says what to do.
 	Setup(ctx context.Context, repo, token string) (model.CircleCIPool, error)
 }
 
-// CircleCIAccountName is the name of the secret that holds the API token of
-// CircleCI that the pools on CircleCI use unless they have one of their own.
-const CircleCIAccountName = "circleci:account:token"
+// CircleAccount is an account of CircleCI: the API token of a person of
+// CircleCI, kept sealed as CircleCIAccountTokenName(ID), and the
+// organisations on CircleCI it sees. Pools on CircleCI set up their
+// projects and start their pipelines with one of them.
+type CircleAccount struct {
+	ID    int64    `json:"id"`
+	Login string   `json:"login"`
+	Orgs  []string `json:"orgs"` // slugs, like gh/acme
+}
 
-// CircleCIAccountKey is the key of the login that token belongs to.
-const CircleCIAccountKey = "circleci.account"
+// circleAccountsKey keeps the accounts of CircleCI, without their tokens.
+const circleAccountsKey = "circleci.accounts"
+
+// The one account of CircleCI of earlier versions: its token and login.
+const (
+	oldCircleTokenName = "circleci:account:token"
+	oldCircleLoginKey  = "circleci.account"
+)
+
+// CircleCIAccountTokenName is the name of the secret with the token of an
+// account of CircleCI.
+func CircleCIAccountTokenName(id int64) string {
+	return "circleci:account:" + strconv.FormatInt(id, 10) + ":token"
+}
+
+// CircleAccounts reads the accounts of CircleCI, oldest first.
+func CircleAccounts(tx *store.Tx) ([]CircleAccount, error) {
+	b, err := tx.Get(circleAccountsKey)
+	if errors.Is(err, store.ErrNotFound) {
+		return []CircleAccount{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []CircleAccount
+	if err := json.Unmarshal(b, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// SaveCircleAccounts stores the accounts of CircleCI.
+func SaveCircleAccounts(tx *store.Tx, list []CircleAccount) error {
+	b, err := json.Marshal(list)
+	if err != nil {
+		return err
+	}
+	return tx.Set(circleAccountsKey, b)
+}
+
+// MigrateCircleAccounts turns the one account of CircleCI of earlier
+// versions into the first of the list. A sealed secret does not depend on
+// its name, so it moves as it is.
+func MigrateCircleAccounts(tx *store.Tx) error {
+	sealed, err := tx.Get("secret:" + oldCircleTokenName)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	list, err := CircleAccounts(tx)
+	if err != nil {
+		return err
+	}
+	login, _ := tx.Get(oldCircleLoginKey)
+	id := int64(1)
+	for _, a := range list {
+		id = max(id, a.ID+1)
+	}
+	list = append(list, CircleAccount{ID: id, Login: string(login), Orgs: []string{}})
+	if err := tx.Set("secret:"+CircleCIAccountTokenName(id), sealed); err != nil {
+		return err
+	}
+	if err := SaveCircleAccounts(tx, list); err != nil {
+		return err
+	}
+	if err := tx.Delete("secret:" + oldCircleTokenName); err != nil {
+		return err
+	}
+	return tx.Delete(oldCircleLoginKey)
+}
+
+// CircleAccountFor picks the account of CircleCI for a project (slug
+// gh/owner/name): the one chosen, if it is there; else the first that sees
+// the project's organisation; else the first. false if there is none.
+func CircleAccountFor(list []CircleAccount, chosen int64, project string) (CircleAccount, bool) {
+	for _, a := range list {
+		if chosen != 0 && a.ID == chosen {
+			return a, true
+		}
+	}
+	if chosen != 0 {
+		return CircleAccount{}, false
+	}
+	org := project
+	if i := strings.LastIndex(project, "/"); i > 0 {
+		org = project[:i]
+	}
+	for _, a := range list {
+		for _, o := range a.Orgs {
+			if strings.EqualFold(o, org) {
+				return a, true
+			}
+		}
+	}
+	if len(list) > 0 {
+		return list[0], true
+	}
+	return CircleAccount{}, false
+}
 
 // FieldError is an error that belongs to one field of a form, by its JSON
 // name.

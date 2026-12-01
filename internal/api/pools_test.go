@@ -456,7 +456,7 @@ func (f *fakeCircle) Check(_ context.Context, p model.Pool) RelayCheck {
 func (f *fakeCircle) Lookup(_ context.Context, c model.CircleCIPool, token string) (model.CircleCIPool, error) {
 	f.lookups++
 	switch {
-	case token != "CCIPAT_good_0123456789abcdef":
+	case token != "CCIPAT_good_0123456789abcdef" && token != "CCIPAT_jo_0123456789abcdefgh":
 		return c, FieldError{Field: "circleToken", Message: "CircleCI does not accept this token"}
 	case c.Project == "gh/acme/missing":
 		return c, FieldError{Field: "project", Message: "CircleCI does not show the project gh/acme/missing"}
@@ -465,11 +465,14 @@ func (f *fakeCircle) Lookup(_ context.Context, c model.CircleCIPool, token strin
 	return c, nil
 }
 func (f *fakeCircle) Config() string { return "version: 2.1\n" }
-func (f *fakeCircle) Me(_ context.Context, token string) (string, error) {
-	if token != "CCIPAT_good_0123456789abcdef" {
-		return "", FieldError{Field: "circleToken", Message: "CircleCI does not accept this token"}
+func (f *fakeCircle) Me(_ context.Context, token string) (CircleAccount, error) {
+	switch token {
+	case "CCIPAT_good_0123456789abcdef":
+		return CircleAccount{Login: "mia", Orgs: []string{"gh/acme"}}, nil
+	case "CCIPAT_jo_0123456789abcdefgh":
+		return CircleAccount{Login: "jo", Orgs: []string{"gh/jo"}}, nil
 	}
-	return "mia", nil
+	return CircleAccount{}, FieldError{Field: "circleToken", Message: "CircleCI does not accept this token"}
 }
 func (f *fakeCircle) Setup(ctx context.Context, repo, token string) (model.CircleCIPool, error) {
 	f.setups = append(f.setups, repo)
@@ -548,14 +551,17 @@ func TestCircleCIPools(t *testing.T) {
 		t.Fatalf("added: %s", added.raw)
 	}
 	id := int64(p["id"].(float64))
-	// The token entered is the CircleCI account's, for every pool.
+	// The token entered is an account of CircleCI, which the pool uses.
 	_ = r.st.View(func(tx *store.Tx) error {
-		b, err := box.Get(tx, CircleCIAccountName)
+		b, err := box.Get(tx, CircleCIAccountTokenName(1))
 		if err != nil || string(b) != good {
 			t.Errorf("stored token: %q %v", b, err)
 		}
 		return nil
 	})
+	if c["accountId"] != 1.0 {
+		t.Fatalf("account of the pool: %v", c)
+	}
 	list = r.expect(r.local_("GET", "/api/pools", nil), 200)
 	if v := list.body["pools"].([]any)[0].(map[string]any); v["hasCircleToken"] != true {
 		t.Fatalf("list: %s", list.raw)
@@ -696,8 +702,8 @@ func TestPoolByRepositoryOnly(t *testing.T) {
 		t.Fatalf("written %v, set up %v", relay.written, circle.setups)
 	}
 	list := r.expect(r.local_("GET", "/api/pools", nil), 200)
-	if a := list.body["circleciAccount"].(map[string]any); a["connected"] != true || a["login"] != "mia" {
-		t.Fatalf("account: %v", a)
+	if as := list.body["circleciAccounts"].([]any); len(as) != 1 || as[0].(map[string]any)["login"] != "mia" || as[0].(map[string]any)["id"] != 1.0 {
+		t.Fatalf("accounts: %v", as)
 	}
 
 	// A personal account needs no token of GitHub for a pool on CircleCI,
@@ -726,14 +732,72 @@ func TestPoolByRepositoryOnly(t *testing.T) {
 		t.Fatalf("may not write: %s", bad.raw)
 	}
 
-	// The account stays while a pool needs it.
-	r.expect(r.local_("DELETE", "/api/circleci", nil), 409)
-	for _, p := range []map[string]any{cc, cc2} {
+	// A second account of CircleCI, of another person: a pool whose
+	// repository is in an organisation that account sees takes it, and a
+	// pool may name the account it uses.
+	relay.writeErr = nil
+	if got := r.expect(r.local_("POST", "/api/circleci-accounts", map[string]any{"token": "CCIPAT_jo_0123456789abcdefgh"}), 200); got.body["account"].(map[string]any)["id"] != 2.0 {
+		t.Fatalf("second account: %s", got.raw)
+	}
+	r.expect(r.local_("POST", "/api/circleci-accounts", map[string]any{"token": "CCIPAT_bad_0123456789abcdef"}), 400)
+	jo2 := r.expect(r.local_("POST", "/api/pools", map[string]any{"kind": "circleci", "accountId": 3, "repo": "jo/circle"}), 200).body["pool"].(map[string]any)
+	if a := jo2["circleci"].(map[string]any)["accountId"]; a != 2.0 {
+		t.Fatalf("jo's pool uses account %v, want jo's 2", a)
+	}
+	chosen := r.expect(r.local_("POST", "/api/pools", map[string]any{"kind": "circleci", "accountId": 3, "repo": "jo/circle", "circleAccountId": 1}), 200).body["pool"].(map[string]any)
+	if a := chosen["circleci"].(map[string]any)["accountId"]; a != 1.0 {
+		t.Fatalf("chosen account: %v", a)
+	}
+	list = r.expect(r.local_("GET", "/api/pools", nil), 200)
+	for _, x := range list.body["pools"].([]any) {
+		v := x.(map[string]any)
+		if v["id"] == jo2["id"] && v["circleAccount"] != "jo" {
+			t.Fatalf("view: %v", v)
+		}
+	}
+
+	// An account stays while a pool needs it.
+	r.expect(r.local_("DELETE", "/api/circleci-accounts/2", nil), 409)
+	r.expect(r.local_("DELETE", "/api/circleci-accounts/1", nil), 409)
+	for _, p := range []map[string]any{cc, cc2, jo2, chosen} {
 		r.expect(r.local_("DELETE", fmt.Sprintf("/api/pools/%v", p["id"]), nil), 200)
 	}
-	r.expect(r.local_("DELETE", "/api/circleci", nil), 200)
-	r.expect(r.local_("PUT", "/api/circleci", map[string]any{"token": "CCIPAT_bad_0123456789abcdef"}), 400)
-	if got := r.expect(r.local_("PUT", "/api/circleci", map[string]any{"token": good}), 200); got.body["login"] != "mia" {
-		t.Fatalf("connect: %s", got.raw)
+	r.expect(r.local_("DELETE", "/api/circleci-accounts/2", nil), 200)
+	r.expect(r.local_("DELETE", "/api/circleci-accounts/1", nil), 200)
+	r.expect(r.local_("DELETE", "/api/circleci-accounts/1", nil), 404)
+}
+
+// The one account of CircleCI of earlier versions becomes the first of the
+// list, with its token.
+func TestMigrateCircleAccounts(t *testing.T) {
+	st, err := store.Open("")
+	if err != nil {
+		t.Fatal(err)
 	}
+	defer st.Close()
+	box, _ := secret.New(make([]byte, 32))
+	if err := st.Tx(func(tx *store.Tx) error {
+		if err := box.Put(tx, "circleci:account:token", []byte("tok")); err != nil {
+			return err
+		}
+		return tx.Set("circleci.account", []byte("mia"))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Tx(MigrateCircleAccounts); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Tx(MigrateCircleAccounts); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.View(func(tx *store.Tx) error {
+		list, err := CircleAccounts(tx)
+		if err != nil || len(list) != 1 || list[0].ID != 1 || list[0].Login != "mia" {
+			t.Fatalf("accounts: %+v %v", list, err)
+		}
+		if b, err := box.Get(tx, CircleCIAccountTokenName(1)); err != nil || string(b) != "tok" {
+			t.Fatalf("token: %q %v", b, err)
+		}
+		return nil
+	})
 }

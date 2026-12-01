@@ -12,38 +12,44 @@ import (
 	"github.com/saschazesiger/CI-Plane/internal/store"
 )
 
-// circleAccount is the connected account of CircleCI: the pools on CircleCI
-// set up projects and start pipelines with its token.
-type circleAccount struct {
-	Connected bool   `json:"connected"`
-	Login     string `json:"login"`
+// circleAccounts reads the accounts of CircleCI; none where no tokens can
+// be kept.
+func (s *Server) circleAccounts(tx *store.Tx) ([]CircleAccount, error) {
+	if s.d.Box == nil {
+		return []CircleAccount{}, nil
+	}
+	return CircleAccounts(tx)
 }
 
-func (s *Server) circleAccount(tx *store.Tx) circleAccount {
-	var a circleAccount
-	if s.d.Box == nil {
-		return a
+// saveCircleAccount stores an account of CircleCI with its token: a new one,
+// or the one of the same person again, with a new token. It returns its id.
+func (s *Server) saveCircleAccount(tx *store.Tx, token string, who CircleAccount) (int64, error) {
+	list, err := CircleAccounts(tx)
+	if err != nil {
+		return 0, err
 	}
-	if b, err := s.d.Box.Get(tx, CircleCIAccountName); err == nil && len(b) > 0 {
-		a.Connected = true
-		if l, err := tx.Get(CircleCIAccountKey); err == nil {
-			a.Login = string(l)
+	id := int64(0)
+	next := int64(1)
+	for i, a := range list {
+		next = max(next, a.ID+1)
+		if strings.EqualFold(a.Login, who.Login) && who.Login != "" {
+			id = a.ID
+			list[i].Login, list[i].Orgs = who.Login, who.Orgs
 		}
 	}
-	return a
-}
-
-// saveCircleAccount stores the token of the CircleCI account, and the login
-// it belongs to.
-func (s *Server) saveCircleAccount(tx *store.Tx, token, login string) error {
-	if err := s.d.Box.Put(tx, CircleCIAccountName, []byte(token)); err != nil {
-		return err
+	if id == 0 {
+		id = next
+		list = append(list, CircleAccount{ID: id, Login: who.Login, Orgs: who.Orgs})
 	}
-	return tx.Set(CircleCIAccountKey, []byte(login))
+	if err := s.d.Box.Put(tx, CircleCIAccountTokenName(id), []byte(token)); err != nil {
+		return 0, err
+	}
+	return id, SaveCircleAccounts(tx, list)
 }
 
-// connectCircle checks a token of CircleCI and keeps it as the account's.
-func (s *Server) connectCircle(w http.ResponseWriter, r *http.Request) {
+// addCircleAccount checks a token of CircleCI and keeps it as an account:
+// a person's token, with the organisations it sees.
+func (s *Server) addCircleAccount(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Token string `json:"token"`
 	}
@@ -62,7 +68,7 @@ func (s *Server) connectCircle(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	login, err := s.d.CircleCI.Me(ctx, token)
+	who, err := s.d.CircleCI.Me(ctx, token)
 	if err != nil {
 		var fe FieldError
 		if errors.As(err, &fe) {
@@ -72,50 +78,78 @@ func (s *Server) connectCircle(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, upperFirst(err.Error())+".")
 		return
 	}
-	if err := s.d.Store.Tx(func(tx *store.Tx) error { return s.saveCircleAccount(tx, token, login) }); err != nil {
+	var id int64
+	if err := s.d.Store.Tx(func(tx *store.Tx) error {
+		var err error
+		id, err = s.saveCircleAccount(tx, token, who)
+		return err
+	}); err != nil {
 		s.fail(w, err)
 		return
 	}
 	s.changedWorkers()
-	writeJSON(w, http.StatusOK, circleAccount{Connected: true, Login: login})
+	who.ID = id
+	writeJSON(w, http.StatusOK, map[string]any{"account": who})
 }
 
-// disconnectCircle forgets the token of the CircleCI account, unless a pool
-// on CircleCI still needs it.
-func (s *Server) disconnectCircle(w http.ResponseWriter, r *http.Request) {
-	if s.d.Box == nil {
-		writeJSON(w, http.StatusOK, circleAccount{})
+// removeCircleAccount forgets an account of CircleCI, unless a pool on
+// CircleCI starts its pipelines with it.
+func (s *Server) removeCircleAccount(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
 		return
 	}
 	var using []string
+	found := false
 	err := s.d.Store.Tx(func(tx *store.Tx) error {
+		list, err := s.circleAccounts(tx)
+		if err != nil {
+			return err
+		}
 		pools, err := tx.Pools()
 		if err != nil {
 			return err
 		}
+		keep := []CircleAccount{}
+		for _, a := range list {
+			if a.ID == id {
+				found = true
+				continue
+			}
+			keep = append(keep, a)
+		}
+		if !found {
+			return nil
+		}
 		for _, p := range pools {
-			if p.IsCircleCI() && !s.hasCircleToken(tx, p.ID) {
+			if !p.IsCircleCI() || s.hasCircleToken(tx, p.ID) {
+				continue
+			}
+			if a, ok := CircleAccountFor(list, p.CircleCI.AccountID, p.CircleCI.Project); ok && a.ID == id {
 				using = append(using, p.Name)
 			}
 		}
 		if len(using) > 0 {
 			return nil
 		}
-		if err := s.d.Box.Drop(tx, CircleCIAccountName); err != nil {
+		if err := s.d.Box.Drop(tx, CircleCIAccountTokenName(id)); err != nil {
 			return err
 		}
-		return tx.Delete(CircleCIAccountKey)
+		return SaveCircleAccounts(tx, keep)
 	})
 	switch {
 	case err != nil:
 		s.fail(w, err)
 		return
+	case !found:
+		writeError(w, http.StatusNotFound, "This account of CircleCI is not connected any more.")
+		return
 	case len(using) > 0:
-		writeError(w, http.StatusConflict, fmt.Sprintf("The pools %s use CircleCI. Remove them first.", strings.Join(using, ", ")))
+		writeError(w, http.StatusConflict, fmt.Sprintf("The pools %s start their pipelines with this account. Choose another account for them, or remove them, first.", strings.Join(using, ", ")))
 		return
 	}
 	s.changedWorkers()
-	writeJSON(w, http.StatusOK, circleAccount{})
+	writeJSON(w, http.StatusOK, map[string]any{})
 }
 
 // poolDefaults fills in what a new pool was given no value for: a name, the

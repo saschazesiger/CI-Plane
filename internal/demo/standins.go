@@ -393,7 +393,9 @@ func (*CircleCI) Lookup(_ context.Context, c model.CircleCIPool, _ string) (mode
 func (*CircleCI) Config() string { return circleci.ConfigYAML }
 
 // Me implements api.CircleCI: every token is the visitor's.
-func (*CircleCI) Me(context.Context, string) (string, error) { return "mia-dev", nil }
+func (*CircleCI) Me(context.Context, string) (api.CircleAccount, error) {
+	return api.CircleAccount{Login: "mia-dev", Orgs: []string{"gh/mia-dev"}}, nil
+}
 
 // Setup implements api.CircleCI: every repository is a project at once.
 func (c *CircleCI) Setup(ctx context.Context, repo, token string) (model.CircleCIPool, error) {

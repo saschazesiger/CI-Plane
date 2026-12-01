@@ -98,6 +98,8 @@ func (f *fake) serve(w http.ResponseWriter, r *http.Request) {
 		reply(200, map[string]any{"following": true, "workflow": true})
 	case r.Method == "POST" && strings.HasPrefix(p, "/api/v1.1/project/github/"):
 		reply(404, map[string]string{"message": "Project not found"})
+	case r.Method == "GET" && p == "/me/collaborations":
+		reply(200, []map[string]string{{"slug": "gh/acme", "name": "acme"}, {"slug": "gh/other", "name": "other"}})
 	case r.Method == "GET" && p == "/me":
 		reply(200, map[string]string{"id": "u1", "login": "mia"})
 	case r.Method == "GET" && p == "/insights/gh/acme/relay/workflows/ci-plane-relay":
@@ -539,20 +541,36 @@ func TestSetup(t *testing.T) {
 	if _, err := e.s.Setup(ctx, "acme/relay", "wrong-token-0123456789"); !errors.As(err, &fe) || fe.Field != "circleToken" {
 		t.Fatalf("bad token: %v", err)
 	}
-	if login, err := e.s.Me(ctx, apiToken); err != nil || login != "mia" {
-		t.Fatalf("me: %q %v", login, err)
+	if who, err := e.s.Me(ctx, apiToken); err != nil || who.Login != "mia" || fmt.Sprint(who.Orgs) != "[gh/acme gh/other]" {
+		t.Fatalf("me: %+v %v", who, err)
 	}
-	// The pools use the token of the account when they have none.
+	// Without a token of its own, a pool uses the account of CircleCI it
+	// names, or else the one that sees its organisation.
 	if err := e.st.Tx(func(tx *store.Tx) error {
 		if err := e.box.Drop(tx, api.CircleCITokenName(e.pool.ID)); err != nil {
 			return err
 		}
-		return e.box.Put(tx, api.CircleCIAccountName, []byte(apiToken))
+		if err := e.box.Put(tx, api.CircleCIAccountTokenName(1), []byte("token-of-jo-0123456789")); err != nil {
+			return err
+		}
+		if err := e.box.Put(tx, api.CircleCIAccountTokenName(2), []byte(apiToken)); err != nil {
+			return err
+		}
+		return api.SaveCircleAccounts(tx, []api.CircleAccount{{ID: 1, Login: "jo", Orgs: []string{"gh/jo"}}, {ID: 2, Login: "mia", Orgs: []string{"gh/acme"}}})
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if tok, err := e.s.token(e.pool.ID); err != nil || tok != apiToken {
-		t.Fatalf("token of the account: %q %v", tok, err)
+		t.Fatalf("token of the account that sees gh/acme: %q %v", tok, err)
+	}
+	if err := e.st.Tx(func(tx *store.Tx) error {
+		e.pool.CircleCI.AccountID = 1
+		return tx.SavePool(e.pool)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if tok, err := e.s.token(e.pool.ID); err != nil || tok != "token-of-jo-0123456789" {
+		t.Fatalf("token of the account named: %q %v", tok, err)
 	}
 }
 

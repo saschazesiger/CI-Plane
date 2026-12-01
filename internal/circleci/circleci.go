@@ -135,10 +135,22 @@ func (s *Service) token(poolID int64) (string, error) {
 	err := s.st.View(func(tx *store.Tx) error {
 		var err error
 		if tok, err = s.box.Get(tx, api.CircleCITokenName(poolID)); err == nil && len(tok) > 0 {
-			return nil
+			return nil // of an earlier version: a token of the pool's own
 		}
-		// The token of the connected CircleCI account.
-		tok, err = s.box.Get(tx, api.CircleCIAccountName)
+		// The token of its account of CircleCI.
+		p, err := tx.Pool(poolID)
+		if err != nil {
+			return err
+		}
+		list, err := api.CircleAccounts(tx)
+		if err != nil {
+			return err
+		}
+		a, ok := api.CircleAccountFor(list, p.CircleCI.AccountID, p.CircleCI.Project)
+		if !ok {
+			return store.ErrNotFound
+		}
+		tok, err = s.box.Get(tx, api.CircleCIAccountTokenName(a.ID))
 		return err
 	})
 	if err != nil || len(tok) == 0 {
@@ -450,18 +462,32 @@ func (s *Service) Lookup(ctx context.Context, c model.CircleCIPool, token string
 	return c, nil
 }
 
-// Me implements api.CircleCI.
-func (s *Service) Me(ctx context.Context, token string) (string, error) {
+// Me implements api.CircleCI: the person the token belongs to, and the
+// organisations on CircleCI they see.
+func (s *Service) Me(ctx context.Context, token string) (api.CircleAccount, error) {
 	var me struct {
 		Login string `json:"login"`
 	}
+	var out api.CircleAccount
 	if _, err := s.call(ctx, token, http.MethodGet, "/me", nil, &me); err != nil {
 		if st := statusOf(err); st == http.StatusUnauthorized || st == http.StatusForbidden || st == http.StatusNotFound {
-			return "", api.FieldError{Field: "circleToken", Message: "CircleCI does not accept this token. Create a personal API token under User Settings, Personal API Tokens on CircleCI, and enter it here"}
+			return out, api.FieldError{Field: "circleToken", Message: "CircleCI does not accept this token. Create a personal API token under User Settings, Personal API Tokens on CircleCI, and enter it here"}
 		}
-		return "", fmt.Errorf("CircleCI could not be asked about the token: %w", err)
+		return out, fmt.Errorf("CircleCI could not be asked about the token: %w", err)
 	}
-	return me.Login, nil
+	var orgs []struct {
+		Slug string `json:"slug"`
+	}
+	if _, err := s.call(ctx, token, http.MethodGet, "/me/collaborations", nil, &orgs); err != nil {
+		return out, fmt.Errorf("CircleCI could not say which organisations the token sees: %w", err)
+	}
+	out.Login, out.Orgs = me.Login, []string{}
+	for _, o := range orgs {
+		if o.Slug != "" {
+			out.Orgs = append(out.Orgs, o.Slug)
+		}
+	}
+	return out, nil
 }
 
 // Setup implements api.CircleCI: it follows the repository on CircleCI,
