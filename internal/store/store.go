@@ -308,6 +308,9 @@ func (t *Tx) Settings() (model.Settings, error) {
 	if s.Sizes == nil {
 		s.Sizes = sizes
 	}
+	if s.RunnerImage == model.FormerDefaultRunnerImage {
+		s.RunnerImage = model.DefaultRunnerImage
+	}
 	return s, err
 }
 

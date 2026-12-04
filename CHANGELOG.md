@@ -4,6 +4,11 @@ All notable changes to CI-Plane. Versions follow [Semantic Versioning](https://s
 
 ## Unreleased
 
+- **CI-Plane's own runner image** `ghcr.io/saschazesiger/ci-plane-runner` is the new default: the official runner
+  plus build-essential, a few CLIs (gh, jq, age, ansible-core, the AWS CLI) and the system libraries of Chromium,
+  Firefox and WebKit, so jobs stop installing them with apt on every fresh runner. It is rebuilt with every release.
+  An installation that had the bare official image as its runner image uses the new one after the update; an image
+  of your own stays.
 - **On the Z-Dash server.** The listeners, the sign-in, the guards, the live updates, the Cloudflare tunnel with its
   settings and Z-Dash itself now come from the Go module `github.com/saschazesiger/Z-Dash/server`; CI-Plane keeps its
   API, its database and its interface. Nothing to do on an update: the admin password and the sessions stay, and a

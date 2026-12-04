@@ -14,7 +14,7 @@ plain `docker` commands there. Nothing else is installed.
 | System | Linux. The setup command is made for Ubuntu and Debian (an opt-in test covers Ubuntu 24.04 and Debian 13); it installs Docker with `get.docker.com`, which supports the common distributions. |
 | Docker | A normal (rootful) Docker Engine that can run privileged containers and set memory limits. For jobs to share memory under one limit for all of them, and for a CPU priority other than *normal* to hold against everything on the server: cgroup v2 with systemd as Docker's cgroup driver, the default of current distributions. Installed by the setup command if missing. |
 | SSH | An SSH server reachable from CI-Plane: on your network, over a VPN, or on a public address. Any port. |
-| Internet | To pull images: `ghcr.io/actions/actions-runner`, `docker:dind`, `registry:2`, and whatever your jobs pull. |
+| Internet | To pull images: `ghcr.io/saschazesiger/ci-plane-runner`, `docker:dind`, `registry:2`, and whatever your jobs pull. |
 | Disk | The filesystem that holds Docker's data needs more than the threshold (15 GB by default) free, plus room for the jobs. |
 | Root | Once, to paste the setup command. CI-Plane itself logs in as the user `ci-plane`. |
 

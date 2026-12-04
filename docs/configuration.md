@@ -44,7 +44,7 @@ versions (`size-s`, `size-m` for standard, `size-l`, `size-xl` for large, by def
 
 | Setting | Default | Meaning |
 |---|---|---|
-| Runner image | `ghcr.io/actions/actions-runner:latest` | The image of the runner container; your own must be built on it ([GitHub](github.md#-your-own-runner-image)). |
+| Runner image | `ghcr.io/saschazesiger/ci-plane-runner:latest` | The image of the runner container ([what it holds](github.md#-differences-to-ubuntu-latest)); your own must be built on it or on `ghcr.io/actions/actions-runner` ([GitHub](github.md#-your-own-runner-image)). |
 | Docker image (advanced) | `docker:dind` | The Docker daemon each job gets for itself. |
 | Registry mirror image (advanced) | `registry:2` | The pull-through cache for Docker Hub on every worker. |
 | Label of CI-Plane (advanced) | `ci-plane` | The label in `runs-on` that sends a job to CI-Plane. Change it only together with your workflows. |

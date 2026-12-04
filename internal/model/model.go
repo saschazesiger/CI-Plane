@@ -277,6 +277,14 @@ type Settings struct {
 	HistoryDays      int    `json:"historyDays"`      // finished jobs and events are kept for
 }
 
+// DefaultRunnerImage is CI-Plane's own runner image (runner/Dockerfile).
+// FormerDefaultRunnerImage, the bare official image, was the default before
+// it; an installation that still has it stored gets the new default.
+const (
+	DefaultRunnerImage       = "ghcr.io/saschazesiger/ci-plane-runner:latest"
+	FormerDefaultRunnerImage = "ghcr.io/actions/actions-runner:latest"
+)
+
 // DefaultSettings returns the values of a fresh installation.
 func DefaultSettings() Settings {
 	return Settings{
@@ -286,7 +294,7 @@ func DefaultSettings() Settings {
 			{Name: SizeLarge, CPUs: 8, MemMB: 16384, Aliases: []string{"size-l", "size-xl"}},
 		},
 		DefaultSize:      SizeStandard,
-		RunnerImage:      "ghcr.io/actions/actions-runner:latest",
+		RunnerImage:      DefaultRunnerImage,
 		DindImage:        "docker:dind",
 		MirrorImage:      "registry:2",
 		ReservePct:       10,

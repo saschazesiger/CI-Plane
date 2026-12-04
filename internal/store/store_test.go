@@ -45,6 +45,7 @@ func TestRoundTripAndReopen(t *testing.T) {
 		}
 		set := model.DefaultSettings()
 		set.DefaultSize = "size-s"
+		set.RunnerImage = model.FormerDefaultRunnerImage
 		return tx.SaveSettings(set)
 	})
 	if err != nil {
@@ -79,6 +80,9 @@ func TestRoundTripAndReopen(t *testing.T) {
 		set, err := tx.Settings()
 		if err != nil || set.DefaultSize != "size-s" || len(set.Sizes) != 2 {
 			t.Errorf("settings: %+v %v", set, err)
+		}
+		if set.RunnerImage != model.DefaultRunnerImage {
+			t.Errorf("a stored former default runner image reads as %q, want the new default", set.RunnerImage)
 		}
 		if _, err := tx.Job(8); !errors.Is(err, ErrNotFound) {
 			t.Errorf("missing job: %v", err)
@@ -376,4 +380,23 @@ func TestCircleCIPoolRoundTrip(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+func TestSettingsKeepAnOwnRunnerImage(t *testing.T) {
+	s := open(t, "")
+	err := s.Tx(func(tx *Tx) error {
+		set := model.DefaultSettings()
+		set.RunnerImage = "ghcr.io/example/runner:2"
+		if err := tx.SaveSettings(set); err != nil {
+			return err
+		}
+		got, err := tx.Settings()
+		if err == nil && got.RunnerImage != "ghcr.io/example/runner:2" {
+			t.Errorf("runner image %q, want the own image", got.RunnerImage)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 }

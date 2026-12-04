@@ -92,12 +92,17 @@ job on. On a [pool](pools.md) the size chooses the machine.
 
 ## 🆚 Differences to `ubuntu-latest`
 
-The default runner image is GitHub's official [`ghcr.io/actions/actions-runner`](https://github.com/actions/runner).
-It is a small Ubuntu image with the runner, not the large image of GitHub-hosted runners.
+The default runner image is CI-Plane's own `ghcr.io/saschazesiger/ci-plane-runner` ([`runner/Dockerfile`](../runner/Dockerfile)):
+GitHub's official [`ghcr.io/actions/actions-runner`](https://github.com/actions/runner) plus what jobs most often
+install again on every fresh runner: build-essential, git, jq, unzip, zip, xz, the GitHub CLI, age, ansible-core,
+the AWS CLI and the system libraries of Chromium, Firefox and WebKit (so `playwright install` needs no
+`--with-deps`). It is a small Ubuntu image, not the large image of GitHub-hosted runners, and is rebuilt with every
+release, so its runner stays current. An installation that still had the bare official image as its runner image
+uses this one after the update; an image of your own stays.
 
 | | GitHub-hosted `ubuntu-latest` | CI-Plane |
 |---|---|---|
-| Preinstalled tools | hundreds (compilers, SDKs, browsers) | very few; install them in a step or use your own image |
+| Preinstalled tools | hundreds (compilers, SDKs, browsers) | the C toolchain, a few CLIs and the browsers' libraries; install the rest in a step or use your own image |
 | `setup-*` actions (Node, Go, Python, Java …) | work | work; they download the toolchain each time |
 | Docker | the host's daemon | a daemon for this job only; `docker build`, `docker compose` and service containers work |
 | Container jobs and service containers | yes | yes; service ports answer on `localhost` |
@@ -109,15 +114,15 @@ It is a small Ubuntu image with the runner, not the large image of GitHub-hosted
 
 ## 🧱 Your own runner image
 
-When every job installs the same tools, build them into an image. It must be built on the official image, which
-provides `/home/runner`, `run.sh` and the user `runner`:
+When every job installs the same tools, build them into an image. It must be built on CI-Plane's image or on the
+official one, which provide `/home/runner`, `run.sh` and the user `runner`:
 
 ```dockerfile
-FROM ghcr.io/actions/actions-runner:latest
+FROM ghcr.io/saschazesiger/ci-plane-runner:latest
 
 USER root
 RUN apt-get update \
- && apt-get install -y --no-install-recommends build-essential git jq unzip zip \
+ && apt-get install -y --no-install-recommends postgresql-client \
  && rm -rf /var/lib/apt/lists/*
 USER runner
 ```
