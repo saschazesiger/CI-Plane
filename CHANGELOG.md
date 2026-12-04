@@ -4,6 +4,9 @@ All notable changes to CI-Plane. Versions follow [Semantic Versioning](https://s
 
 ## Unreleased
 
+- **Automatic updates** with Compose and systemd: `deploy/auto-update` pulls the newest image every night, recreates
+  CI-Plane only when it changed, and goes back to the image before when the new one does not become healthy. See
+  [Configuration](docs/configuration.md#automatic-updates).
 - **CI-Plane's own runner image** `ghcr.io/saschazesiger/ci-plane-runner` is the new default: the official runner
   plus build-essential, a few CLIs (gh, jq, age, ansible-core, the AWS CLI) and the system libraries of Chromium,
   Firefox and WebKit, so jobs stop installing them with apt on every fresh runner. It is rebuilt with every release.

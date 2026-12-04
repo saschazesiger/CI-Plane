@@ -120,3 +120,22 @@ With Compose: `docker compose pull && docker compose up -d`. Read the [changelog
 a version, use its tag instead of `latest`.
 
 The container reports its health at `http://127.0.0.1:8080/healthz` (the image's `HEALTHCHECK` uses it).
+
+### Automatic updates
+
+With Compose and systemd, [`deploy/auto-update`](../deploy/auto-update) updates CI-Plane every night at about
+04:00 UTC, after the nightly release. `ci-plane-update.sh` pulls the image of the tag in `docker-compose.yml` and
+recreates the container only when it changed. When the new image does not become healthy within two minutes, it goes
+back to the image that ran before and tries again the next night; the journal says why
+(`journalctl -u ci-plane-update`).
+
+```sh
+sudo mkdir -p /opt/ci-plane && cd /opt/ci-plane
+# docker-compose.yml here, then:
+sudo cp <this repository>/deploy/auto-update/ci-plane-update.sh .
+sudo cp <this repository>/deploy/auto-update/ci-plane-update.{service,timer} /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now ci-plane-update.timer
+```
+
+The service runs in `/opt/ci-plane`; for another directory, change `WorkingDirectory` and `ExecStart` in
+`ci-plane-update.service`. To pause the updates: `sudo systemctl disable --now ci-plane-update.timer`.
