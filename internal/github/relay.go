@@ -475,7 +475,7 @@ func (r *Relay) stopAnywhere(ctx context.Context, name string) error {
 	seen := map[string]bool{}
 	for _, p := range pools {
 		key := strconv.FormatInt(p.AccountID, 10) + "/" + strings.ToLower(p.Repo)
-		if p.Repo == "" || p.IsCircleCI() || seen[key] {
+		if p.Repo == "" || !p.IsRelay() || seen[key] {
 			continue
 		}
 		seen[key] = true

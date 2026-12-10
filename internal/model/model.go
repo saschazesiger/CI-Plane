@@ -4,6 +4,7 @@ package model
 
 import (
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -450,17 +451,20 @@ func Serves(runnerLabels, jobLabels []string) bool {
 // Actions jobs, so such a pool differs from another only in the machine
 // labels of its relay workflow; the kind is the preset the person started
 // from. CircleCI is a CI of its own: its runners start through a pipeline
-// of a CircleCI project (CircleCIPool) instead of the relay workflow.
+// of a CircleCI project (CircleCIPool) instead of the relay workflow. Depot
+// hands out machines through its API, its sandboxes: no repository and no
+// workflow is in between (DepotPool).
 const (
 	PoolGitHub     = "github"     // GitHub-hosted runners, standard or larger
 	PoolBlacksmith = "blacksmith" // Blacksmith runners
 	PoolCustom     = "custom"     // any other provider with a runs-on label
 	PoolCircleCI   = "circleci"   // machines of CircleCI, by resource class
+	PoolDepot      = "depot"      // sandboxes of Depot, by CPUs and memory
 )
 
 // ValidPoolKind reports whether k is one of the pool kinds.
 func ValidPoolKind(k string) bool {
-	return k == PoolGitHub || k == PoolBlacksmith || k == PoolCustom || k == PoolCircleCI
+	return k == PoolGitHub || k == PoolBlacksmith || k == PoolCustom || k == PoolCircleCI || k == PoolDepot
 }
 
 // CircleCIPool is where the runners of a CircleCI pool start: a pipeline of
@@ -490,31 +494,120 @@ type CircleCIPool struct {
 	AccountID int64 `json:"accountId"`
 }
 
+// DepotPool is where the runners of a Depot pool start: in sandboxes of an
+// organisation on Depot, one per runner. The pool's Standard and Large are
+// sizes of sandboxes, like 2x8 (see DepotMachine).
+type DepotPool struct {
+	// AccountID is the organisation on Depot (api.DepotAccount) whose token
+	// starts the sandboxes.
+	AccountID int64 `json:"accountId"`
+	// Plan is the plan of that organisation, one of the Depot plans: how
+	// many sandbox minutes a month come with it. Depot does not say it
+	// through its API.
+	Plan string `json:"plan"`
+}
+
+// The plans of Depot.
+const (
+	DepotDeveloper = "developer"
+	DepotStartup   = "startup"
+	DepotBusiness  = "business" // minutes and prices by contract
+)
+
+// ValidDepotPlan reports whether s is one of Depot's plans.
+func ValidDepotPlan(s string) bool {
+	return s == DepotDeveloper || s == DepotStartup || s == DepotBusiness
+}
+
+// DepotIncluded is how many sandbox minutes a month come with a plan of
+// Depot, counted at 2 CPUs; 0 for a plan by contract. Sandboxes and Depot CI
+// share them.
+func DepotIncluded(plan string) int {
+	switch plan {
+	case DepotDeveloper:
+		return 2000
+	case DepotStartup:
+		return 20000
+	}
+	return 0
+}
+
+// DepotMinuteUSD is what a minute of a sandbox with 2 CPUs costs on Depot
+// once the included ones are used up: $0.00005 per CPU and second.
+const DepotMinuteUSD = 0.006
+
+// DepotMachine is a size of Depot's sandboxes: 4x16 is 4 CPUs and 16 GB of
+// memory, 4x16-arm the same on ARM.
+type DepotMachine struct {
+	CPUs, MemGB int
+	ARM         bool
+}
+
+// ParseDepotMachine reads a size like 4x16 or 4x16-arm. Sandboxes have 2 to
+// 64 CPUs and up to 4 GB of memory for each.
+func ParseDepotMachine(s string) (DepotMachine, bool) {
+	var m DepotMachine
+	size, arm := strings.CutSuffix(s, "-arm")
+	cpus, mem, ok := strings.Cut(size, "x")
+	if !ok {
+		return m, false
+	}
+	var err1, err2 error
+	m.CPUs, err1 = strconv.Atoi(cpus)
+	m.MemGB, err2 = strconv.Atoi(mem)
+	m.ARM = arm
+	if err1 != nil || err2 != nil || m.CPUs < 2 || m.CPUs > 64 || m.CPUs%2 != 0 || m.MemGB < 4 || m.MemGB > 4*m.CPUs {
+		return DepotMachine{}, false
+	}
+	return m, true
+}
+
+// Rate is how many of the plan's sandbox minutes a minute on the machine
+// uses: Depot counts them at 2 CPUs.
+func (m DepotMachine) Rate() float64 { return float64(m.CPUs) / 2 }
+
 // IsCircleCI reports whether the pool runs its runners on CircleCI.
 func (p Pool) IsCircleCI() bool { return p.Kind == PoolCircleCI }
 
+// IsDepot reports whether the pool runs its runners in sandboxes of Depot.
+func (p Pool) IsDepot() bool { return p.Kind == PoolDepot }
+
+// IsRelay reports whether the pool runs its runners through the relay
+// workflow in a repository on GitHub.
+func (p Pool) IsRelay() bool { return !p.IsCircleCI() && !p.IsDepot() }
+
 // Through names where the pool starts its runners, for messages: the relay
-// repository, or the CircleCI project.
+// repository, the CircleCI project, or Depot.
 func (p Pool) Through() string {
-	if p.IsCircleCI() {
+	switch {
+	case p.IsCircleCI():
 		return "the CircleCI project " + p.CircleCI.Project
+	case p.IsDepot():
+		return "Depot"
 	}
 	return p.Repo
 }
 
 // RunNoun is what runs one runner of the pool, for messages: a run of the
-// relay workflow, or a pipeline on CircleCI.
+// relay workflow, a pipeline on CircleCI, or a sandbox on Depot.
 func (p Pool) RunNoun() string {
-	if p.IsCircleCI() {
+	switch {
+	case p.IsCircleCI():
 		return "pipeline on CircleCI"
+	case p.IsDepot():
+		return "sandbox on Depot"
 	}
 	return "run of the relay workflow"
 }
 
-// Counter names who counts the pool's usage, for messages.
+// Counter names who counts the pool's usage and keeps the logs of its
+// runs, for messages.
 func (p Pool) Counter() string {
-	if p.IsCircleCI() {
+	switch {
+	case p.IsCircleCI():
 		return "CircleCI"
+	case p.IsDepot():
+		return "Depot"
 	}
 	return "GitHub"
 }
@@ -524,6 +617,9 @@ func (p Pool) Runs() string {
 	if p.IsCircleCI() {
 		return "The latest pipelines of the CircleCI project " + p.CircleCI.Project + " show what happened there"
 	}
+	if p.IsDepot() {
+		return "The latest sandboxes of the organisation on Depot show what happened there"
+	}
 	return "The latest runs of " + RelayWorkflow + " in " + p.Repo + " show what happened there"
 }
 
@@ -531,9 +627,15 @@ func (p Pool) Runs() string {
 // (timeout-minutes): six hours, GitHub's own limit.
 const DefaultRunLimitMin = 360
 
+// depotRunLimitMin is how long a sandbox of Depot may live: a day.
+const depotRunLimitMin = 24 * 60
+
 // RunLimit is how many minutes a runner may live on the pool before the
-// provider ends it: RunLimitMin, or six hours.
+// provider ends it: RunLimitMin, or six hours; a day on Depot.
 func (p Pool) RunLimit() int {
+	if p.IsDepot() {
+		return depotRunLimitMin
+	}
 	if p.RunLimitMin <= 0 {
 		return DefaultRunLimitMin
 	}
@@ -582,6 +684,8 @@ type Pool struct {
 	RunLimitMin int `json:"runLimitMin"`
 	// CircleCI is where a pool of kind PoolCircleCI starts its runners.
 	CircleCI CircleCIPool `json:"circleci"`
+	// Depot is where a pool of kind PoolDepot starts its runners.
+	Depot DepotPool `json:"depot"`
 
 	// Kept by the engine.
 	Month       string `json:"month"`       // the month UsedSec belongs to, like 2026-11
@@ -595,12 +699,13 @@ type Pool struct {
 	Usage PoolUsage `json:"usage"`
 }
 
-// The budget kinds of a pool. All but BudgetMinutes rest on what GitHub
-// bills, so they are for pools of GitHub-hosted runners only.
+// The budget kinds of a pool. All but BudgetMinutes rest on what the
+// provider counts, so they are for pools of GitHub-hosted runners, on
+// CircleCI and on Depot only.
 const (
 	BudgetMinutes = "minutes" // runner minutes; CI-Plane counts them, GitHub's count too where it can read it
-	BudgetDollars = "dollars" // US dollars billed for the relay repository's Actions minutes
-	BudgetFree    = "free"    // only the minutes included in the owner's plan: stop once anything is billed
+	BudgetDollars = "dollars" // US dollars billed for the relay repository's Actions minutes, or by Depot for sandboxes beyond the plan
+	BudgetFree    = "free"    // only the minutes included in the plan of the owner, or of the organisation on Depot
 	BudgetGitHub  = "github"  // the budgets set on GitHub that stop usage
 	// BudgetCredits is CircleCI's credits, for pools on CircleCI: what
 	// CircleCI counts for the pipelines of the pool's project.
@@ -666,6 +771,10 @@ type PoolUsage struct {
 	Credits    float64 `json:"credits"`
 	CreditRate float64 `json:"creditRate"`
 	OwnSec     int64   `json:"ownSec"`
+	// Of a pool on Depot, IncludedUsedMin is how many sandbox minutes the
+	// whole organisation used in Depot's current billing period, beyond
+	// IncludedMin too, and PeriodEnd when that period ends (Unix ms).
+	PeriodEnd int64 `json:"periodEnd"`
 	// Error says why the last reading failed, and since when readings fail;
 	// the numbers above are those of the last one that worked.
 	Error        string `json:"error"`

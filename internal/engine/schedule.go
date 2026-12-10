@@ -312,7 +312,7 @@ func (e *Engine) schedule(s *snapshot) bool {
 		if !found {
 			w, found, why = s.pick(z, caps, skip)
 		}
-		if e.Relay != nil || e.CircleCI != nil {
+		if e.hasPools() {
 			// A pool of a lower tier than the worker goes first; without a
 			// worker, the first pool that has room.
 			tier := 0

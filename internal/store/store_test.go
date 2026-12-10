@@ -400,3 +400,32 @@ func TestSettingsKeepAnOwnRunnerImage(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestDepotPoolRoundTrip(t *testing.T) {
+	st := open(t, "")
+	want := model.Pool{Name: "Depot", Kind: model.PoolDepot, Tier: 2, Max: 3, Standard: "2x8",
+		Depot: model.DepotPool{AccountID: 4, Plan: model.DepotStartup}}
+	check := func() {
+		t.Helper()
+		_ = st.View(func(tx *Tx) error {
+			got, err := tx.Pool(want.ID)
+			if err != nil || got.Depot != want.Depot || got.CircleCI != want.CircleCI || got.BudgetCredits != 0 {
+				t.Fatalf("got %+v %v", got, err)
+			}
+			return nil
+		})
+	}
+	if err := st.Tx(func(tx *Tx) error {
+		p, err := tx.AddPool(want)
+		want.ID = p.ID
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check()
+	want.Depot.Plan = model.DepotDeveloper
+	if err := st.Tx(func(tx *Tx) error { return tx.SavePool(want) }); err != nil {
+		t.Fatal(err)
+	}
+	check()
+}

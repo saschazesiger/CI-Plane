@@ -230,12 +230,18 @@ type Engine struct {
 	// CircleCI, if set, runs the runners of the pools of kind
 	// model.PoolCircleCI through pipelines on CircleCI. Set it before Run.
 	CircleCI Hosts
+	// Depot, if set, runs the runners of the pools of kind model.PoolDepot
+	// in sandboxes of Depot. Set it before Run.
+	Depot Hosts
 	// Billing, if set, reads what GitHub bills for the pools of
 	// GitHub-hosted runners. Set it before Run.
 	Billing Billing
 	// CircleCIBilling, if set, reads the credits CircleCI counts for the
 	// pools on CircleCI. Set it before Run.
 	CircleCIBilling Billing
+	// DepotBilling, if set, reads the sandbox minutes Depot counts for the
+	// organisations of the pools on Depot. Set it before Run.
+	DepotBilling Billing
 
 	now  func() int64
 	kick chan struct{}

@@ -77,17 +77,17 @@ var allPools = model.Worker{ID: -1 << 62, Name: "pools"}
 // runner lives 350 minutes there.
 const poolRunMargin = 10 * time.Minute
 
-// runNoun is what runs one runner on the pool with that worker id, for
-// messages.
-func (e *Engine) runNoun(workerID int64) string {
-	noun := model.Pool{}.RunNoun()
+// runNoun is what runs one runner on the pool with that worker id, and
+// where its log is, for messages.
+func (e *Engine) runNoun(workerID int64) (noun, where string) {
+	noun, where = model.Pool{}.RunNoun(), model.Pool{}.Counter()
 	_ = e.st.View(func(tx *store.Tx) error {
 		if p, err := tx.Pool(-workerID); err == nil {
-			noun = p.RunNoun()
+			noun, where = p.RunNoun(), p.Counter()
 		}
 		return nil
 	})
-	return noun
+	return noun, where
 }
 
 // poolRunLimitMin is how many minutes the provider of the pool with that
@@ -125,14 +125,30 @@ func sameHost(r model.Runner, w model.Worker) bool {
 	return r.WorkerID == w.ID
 }
 
+// provider is who starts the runners of the pools of a kind, by the one
+// kind that stands for all it runs: the relay workflow runs those of
+// several kinds.
+func provider(kind string) string {
+	if kind == model.PoolCircleCI || kind == model.PoolDepot {
+		return kind
+	}
+	return model.PoolGitHub
+}
+
 // poolHosts returns what runs the runners of the pools of a kind, nil if
 // nothing does here.
 func (e *Engine) poolHosts(kind string) Hosts {
-	if kind == model.PoolCircleCI {
+	switch provider(kind) {
+	case model.PoolCircleCI:
 		return e.CircleCI
+	case model.PoolDepot:
+		return e.Depot
 	}
 	return e.Relay
 }
+
+// hasPools reports whether anything runs the runners of pools here.
+func (e *Engine) hasPools() bool { return e.Relay != nil || e.CircleCI != nil || e.Depot != nil }
 
 // fleetOf returns what runs the runners of a worker or a pool.
 func (e *Engine) fleetOf(workerID int64) Hosts {
@@ -165,22 +181,21 @@ func (e *Engine) fleetOf(workerID int64) Hosts {
 // that cannot be reached never makes the runners of another look gone.
 type anyPool struct{ e *Engine }
 
-// all are the providers there are here, with whether each runs the pools
-// of kind model.PoolCircleCI.
+// all are the providers there are here, with the kind of pools each runs
+// (see provider).
 func (a anyPool) all() []poolProvider {
 	var out []poolProvider
-	if a.e.Relay != nil {
-		out = append(out, poolProvider{Hosts: a.e.Relay})
-	}
-	if a.e.CircleCI != nil {
-		out = append(out, poolProvider{Hosts: a.e.CircleCI, circle: true})
+	for _, kind := range []string{model.PoolGitHub, model.PoolCircleCI, model.PoolDepot} {
+		if h := a.e.poolHosts(kind); h != nil {
+			out = append(out, poolProvider{Hosts: h, kind: kind})
+		}
 	}
 	return out
 }
 
 type poolProvider struct {
 	Hosts
-	circle bool
+	kind string
 }
 
 func (a anyPool) Start(context.Context, model.Worker, RunnerSpec) error { return errNoRelay }
@@ -203,11 +218,11 @@ func (a anyPool) List(ctx context.Context, w model.Worker) ([]Container, error) 
 		return nil, errNoRelay
 	}
 	var out []Container
-	failed := map[bool]bool{} // by whether it is CircleCI
+	failed := map[string]bool{} // by provider
 	for _, h := range all {
 		list, err := h.List(ctx, w)
 		if err != nil {
-			failed[h.circle] = true
+			failed[h.kind] = true
 			continue
 		}
 		out = append(out, list...)
@@ -236,7 +251,7 @@ func (a anyPool) List(ctx context.Context, w model.Worker) ([]Container, error) 
 		}
 		for _, r := range runners {
 			k, ok := kind[r.WorkerID]
-			if !model.IsPool(r.WorkerID) || !ok || !failed[k == model.PoolCircleCI] {
+			if !model.IsPool(r.WorkerID) || !ok || !failed[provider(k)] {
 				continue
 			}
 			out = append(out, Container{Runner: r.Name, Running: true})
@@ -292,7 +307,10 @@ func PoolMinutes(p model.Pool, runners []model.Runner, now int64) float64 {
 	return own
 }
 
-// PoolSpent is what a pool has cost this month in US dollars: what GitHub
+// PoolSpent is what a pool on Depot has cost this month in US dollars, or
+// rather its whole organisation there: the sandbox minutes beyond those of
+// its plan (PoolIncluded), at Depot's price. Of any other pool, it is what
+// the pool has cost this month: what GitHub
 // bills for its relay repository, and, for the minutes CI-Plane counted
 // that GitHub does not show yet, their price as GitHub listed it in the
 // latest reading with minutes (before included minutes: better a little
@@ -301,6 +319,9 @@ func PoolSpent(p model.Pool, runners []model.Runner, now int64) float64 {
 	u := p.Usage
 	if u.Month != monthOf(now) || u.At == 0 {
 		return 0
+	}
+	if p.IsDepot() {
+		return max(PoolIncluded(p, runners, now)-float64(u.IncludedMin), 0) * model.DepotMinuteUSD
 	}
 	spent := u.NetUSD
 	if own := float64(poolUsedSec(p, runners, now)) / 60; own > u.Minutes {
@@ -332,6 +353,32 @@ func PoolCredits(p model.Pool, runners []model.Runner, now int64) float64 {
 	return u.Credits + float64(max(own-u.OwnSec, 0))/60*rate
 }
 
+// depotUnread is how many sandbox minutes of Depot's plans the runners of a
+// pool have used since Depot's count was read: the ones that ended since at
+// the larger of the pool's machines, the ones that run by their own size.
+// What ran when it was read is counted from its start, as Depot may not
+// have counted it: better a little early than a little late.
+func depotUnread(p model.Pool, runners []model.Runner, now int64) float64 {
+	rate := func(machine string) float64 {
+		m, ok := model.ParseDepotMachine(machine)
+		if !ok {
+			return 1
+		}
+		return m.Rate()
+	}
+	ended := int64(0)
+	if p.Month == monthOf(now) {
+		ended = max(p.UsedSec-p.Usage.OwnSec, 0)
+	}
+	used := float64(ended) / 60 * max(rate(p.Standard), rate(p.Large))
+	for _, r := range runners {
+		if r.WorkerID == p.WorkerID() && r.Active() && r.OnlineAt > 0 && now > r.OnlineAt {
+			used += float64(now-r.OnlineAt) / 60_000 * rate(p.Machine(r.Size))
+		}
+	}
+	return used
+}
+
 // PoolBudget says why the budget of a pool lets it take no jobs now, or ""
 // if it does. A budget that rests on GitHub's billing also stops the pool
 // while CI-Plane has no recent reading of it: better a pool that waits
@@ -355,10 +402,20 @@ func PoolBudget(p model.Pool, runners []model.Runner, now int64) string {
 			return fmt.Sprintf("%s has used %s of its %s credits of CircleCI this month", p.Name, thousands(int(used)), thousands(p.BudgetCredits))
 		}
 	case model.BudgetDollars:
-		if spent := PoolSpent(p, runners, now); spent >= float64(p.BudgetUSD) {
+		spent := PoolSpent(p, runners, now)
+		if p.IsDepot() && spent >= float64(p.BudgetUSD) {
+			return fmt.Sprintf("the sandboxes on Depot have cost %s beyond the plan, and the budget of %s is %s a month", dollars(spent), p.Name, dollars(float64(p.BudgetUSD)))
+		}
+		if spent >= float64(p.BudgetUSD) {
 			return fmt.Sprintf("%s has cost %s of its %s this month", p.Name, dollars(spent), dollars(float64(p.BudgetUSD)))
 		}
 	case model.BudgetFree:
+		if p.IsDepot() {
+			if limit := IncludedLimit(p, now); limit > 0 && PoolIncluded(p, runners, now) >= float64(limit) {
+				return fmt.Sprintf("%s only uses included minutes, and the %s sandbox minutes of the plan on Depot are used up", p.Name, thousands(limit))
+			}
+			return ""
+		}
 		owner, _, _ := strings.Cut(p.Repo, "/")
 		if u.AccountNetUSD >= 0.005 {
 			return fmt.Sprintf("%s only uses included minutes, and those of %s are used up this month (%s billed)", p.Name, owner, dollars(u.AccountNetUSD))
@@ -404,11 +461,15 @@ func IncludedLimit(p model.Pool, now int64) int {
 
 // PoolIncluded is how many of the plan's included minutes are used this
 // month: what GitHub counts for all private repositories, and the minutes
-// of this pool that GitHub does not show yet.
+// of this pool that GitHub does not show yet. On Depot it is what the
+// organisation's sandboxes used, beyond the included minutes too.
 func PoolIncluded(p model.Pool, runners []model.Runner, now int64) float64 {
 	u := p.Usage
 	if u.Month != monthOf(now) || u.At == 0 {
 		return 0
+	}
+	if p.IsDepot() {
+		return u.IncludedUsedMin + depotUnread(p, runners, now)
 	}
 	used := u.IncludedUsedMin
 	if own := float64(poolUsedSec(p, runners, now)) / 60; own > u.Minutes {
@@ -426,8 +487,8 @@ func thousands(n int) string {
 	return s
 }
 
-// UsageMissing reports whether a pool's budget rests on GitHub's billing
-// and CI-Plane has no recent reading of it.
+// UsageMissing reports whether a pool's budget rests on what its provider
+// counts and CI-Plane has no recent reading of it.
 func UsageMissing(p model.Pool, now int64) bool {
 	u := p.Usage
 	return p.UsesBilling() && (u.Month != monthOf(now) || u.At == 0 || now-u.At > usageStale.Milliseconds())
@@ -456,13 +517,15 @@ func (e *Engine) readUsage(ctx context.Context, s *snapshot) {
 		switch {
 		case p.IsCircleCI():
 			billing = e.CircleCIBilling
+		case p.IsDepot():
+			billing = e.DepotBilling
 		case p.Kind != model.PoolGitHub || (p.AccountID == 0 && !p.UsesBilling()):
 			continue
 		}
 		if billing == nil {
 			continue
 		}
-		if !p.IsCircleCI() && repos[strings.ToLower(p.Repo)] > 1 && !p.UsesBilling() {
+		if p.IsRelay() && repos[strings.ToLower(p.Repo)] > 1 && !p.UsesBilling() {
 			// GitHub's numbers are those of the repository: with two pools
 			// in it, each would count the other's minutes too.
 			if !dropped(p.Usage) {
@@ -472,7 +535,7 @@ func (e *Engine) readUsage(ctx context.Context, s *snapshot) {
 		}
 		// The key changes with what the reading depends on, so that a
 		// changed pool and a new month are read at once.
-		base := fmt.Sprintf("usage:%d:%d:%s:%s:%s:%s:%s", p.ID, p.AccountID, p.Repo, p.Budget(), p.Enterprise, p.CircleCI.Project, month)
+		base := fmt.Sprintf("usage:%d:%d:%s:%s:%s:%s:%d:%s:%s", p.ID, p.AccountID, p.Repo, p.Budget(), p.Enterprise, p.CircleCI.Project, p.Depot.AccountID, p.Depot.Plan, month)
 		key, fresh := base, dropped(p.Usage)
 		if fresh {
 			key += ":new" // the reading was dropped, as when a token was entered
@@ -528,7 +591,7 @@ func (e *Engine) saveUsage(read model.Pool, u model.PoolUsage, readErr error, at
 			return ignoreMissing(err)
 		}
 		if p.AccountID != read.AccountID || p.Repo != read.Repo || p.Budget() != read.Budget() || p.Enterprise != read.Enterprise ||
-			p.Kind != read.Kind || p.CircleCI.Project != read.CircleCI.Project {
+			p.Kind != read.Kind || p.CircleCI.Project != read.CircleCI.Project || p.Depot != read.Depot {
 			return nil
 		}
 		// A reading that began before a newer one, or before the person
@@ -567,8 +630,8 @@ func (e *Engine) saveUsage(read model.Pool, u model.PoolUsage, readErr error, at
 			} else {
 				u.CreditRate = p.Usage.CreditRate
 			}
-			// What the ended runners took is in CircleCI's count; what
-			// runs, and ends later, is not yet.
+			// What the ended runners took is in the count of CircleCI or
+			// Depot; what runs, and ends later, is not yet.
 			u.OwnSec = 0
 			if p.Month == u.Month {
 				u.OwnSec = p.UsedSec
@@ -785,7 +848,7 @@ func (noRelay) Status(int64) WorkerStatus { return WorkerStatus{Error: errNoRela
 // a worker: a runner whose run ended has ended. Only while runners are on a
 // pool: each listing is a request to GitHub per repository.
 func (e *Engine) watchPools(ctx context.Context, s *snapshot) {
-	if e.Relay == nil && e.CircleCI == nil {
+	if !e.hasPools() {
 		return
 	}
 	busy := false

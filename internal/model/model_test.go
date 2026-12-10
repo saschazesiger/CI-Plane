@@ -105,3 +105,21 @@ func TestTwoSizes(t *testing.T) {
 		t.Error("pauses")
 	}
 }
+
+func TestParseDepotMachine(t *testing.T) {
+	for s, want := range map[string]DepotMachine{
+		"2x8":      {CPUs: 2, MemGB: 8},
+		"4x16-arm": {CPUs: 4, MemGB: 16, ARM: true},
+		"64x256":   {CPUs: 64, MemGB: 256},
+		"2x4":      {CPUs: 2, MemGB: 4},
+	} {
+		if got, ok := ParseDepotMachine(s); !ok || got != want {
+			t.Errorf("%s: %+v %v", s, got, ok)
+		}
+	}
+	for _, s := range []string{"", "large", "1x4", "3x8", "2x16", "128x512", "4x", "x8", "4x16-amd", "2x8 "} {
+		if got, ok := ParseDepotMachine(s); ok {
+			t.Errorf("%q is accepted as %+v", s, got)
+		}
+	}
+}

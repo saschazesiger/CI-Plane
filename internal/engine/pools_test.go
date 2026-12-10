@@ -1211,3 +1211,140 @@ func TestBudgetInCreditsFollowsCircleCI(t *testing.T) {
 		t.Fatalf("after the reading: %s %q", j.State, j.Reason)
 	}
 }
+
+// depotPool adds a pool on Depot in the given tier.
+func (r *rig) depotPool(name string, tier int, change ...func(*model.Pool)) model.Pool {
+	return r.pool(name, tier, append([]func(*model.Pool){func(p *model.Pool) {
+		p.Kind, p.AccountID, p.Repo, p.Standard, p.Large = model.PoolDepot, 0, "", "2x8", "8x32"
+		p.Depot = model.DepotPool{AccountID: 1, Plan: model.DepotStartup}
+	}}, change...)...)
+}
+
+// A pool on Depot starts its runners through Depot, next to the pools of
+// the other providers.
+func TestPoolOnDepotStartsThroughDepot(t *testing.T) {
+	r := newPoolRig(t)
+	relay, circle, depot := &countingHosts{Hosts: r.world}, &countingHosts{Hosts: r.world}, &countingHosts{Hosts: r.world}
+	r.eng.Relay, r.eng.CircleCI, r.eng.Depot = relay, circle, depot
+	p := r.depotPool("Depot", 1)
+	r.circlePool("CircleCI", 8)
+	r.pool("GitHub", 9)
+	id := r.queue("acme/api", 2)
+	r.run(10)
+	j := r.job(id)
+	if j.State != model.JobCompleted || j.Conclusion != "success" {
+		t.Fatalf("job: %s %s\n%s", j.State, j.Conclusion, r.timeline(id))
+	}
+	if depot.count() != 1 || circle.count() != 0 || relay.count() != 0 {
+		t.Fatalf("starts: %d on Depot, %d on CircleCI, %d through the relay", depot.count(), circle.count(), relay.count())
+	}
+	if spec := depot.starts[0]; spec.Pool != p.ID || spec.Machine != "2x8" || spec.GitHubHosted || spec.MemMB != 0 {
+		t.Fatalf("spec: %+v", spec)
+	}
+	if tl := r.timeline(id); !strings.Contains(tl, "on a 2x8 machine through Depot") {
+		t.Fatalf("timeline:\n%s", tl)
+	}
+}
+
+// Without Depot here, a pool on Depot takes no jobs, even if it is the
+// only provider there could be.
+func TestPoolOnDepotWithoutDepot(t *testing.T) {
+	r := newPoolRig(t)
+	r.depotPool("Depot", 1)
+	id := r.queue("acme/api", 2)
+	r.pass(3)
+	if j := r.job(id); j.State != model.JobQueued {
+		t.Fatalf("job: %s\n%s", j.State, r.timeline(id))
+	}
+}
+
+// Depot that cannot be asked does not make its runners look gone while the
+// other providers answer.
+func TestDepotDownKeepsItsRunners(t *testing.T) {
+	r := newPoolRig(t)
+	depot := &onlyHosts{Hosts: r.world, part: "-depot-"}
+	r.eng.Relay, r.eng.Depot = &onlyHosts{Hosts: r.world, part: "-github-"}, depot
+	r.depotPool("Depot", 1)
+	r.settings(func(s *model.Settings) { s.JobTimeoutSec = 24 * 3600 })
+	id := r.queue("acme/api", 1_000_000)
+	r.run(3)
+	j := r.job(id)
+	if j.State != model.JobRunning {
+		t.Fatalf("job: %s", j.State)
+	}
+	depot.down = true
+	for i := 0; i < 6; i++ {
+		r.advance(30)
+		r.pass(2)
+	}
+	if x := r.runner(j.RunnerID); x.State != model.RunnerBusy {
+		t.Fatalf("judged gone while Depot could not be asked: %s %q", x.State, x.Error)
+	}
+}
+
+// Only the included minutes: the pool follows the sandbox minutes of the
+// whole organisation on Depot, and adds what its own runners used since the
+// last reading, larger machines at their rate.
+func TestBudgetOfIncludedMinutesOnDepot(t *testing.T) {
+	r := newPoolRig(t)
+	r.eng.Depot, r.eng.DepotBilling = r.world, r.world
+	p := r.depotPool("Depot", 1, func(p *model.Pool) { p.BudgetKind = model.BudgetFree })
+	// 19,990 of 20,000, by other sandboxes of the organisation too.
+	r.world.SetUsage(p.ID, model.PoolUsage{IncludedMin: 20000, IncludedUsedMin: 19990}, nil)
+	a := r.queue("acme/api", 12)
+	r.run(25)
+	if j := r.job(a); j.State != model.JobCompleted {
+		t.Fatalf("within the budget: %s %q\n%s", j.State, j.Reason, r.timeline(a))
+	}
+	got := r.poolRow(p.ID)
+	// Two started minutes, at the rate of the larger machine (8 CPUs: 4).
+	if used := engine.PoolIncluded(got, nil, r.clock.Load()); used != 19990+float64(got.UsedSec)/60*4 {
+		t.Fatalf("included minutes used: %v (%d s of its own)", used, got.UsedSec)
+	}
+	b := r.queue("acme/api", 12)
+	r.run(25)
+	_ = b
+	c := r.queue("acme/api", 1)
+	r.pass(2)
+	if j := r.job(c); j.State != model.JobQueued || !strings.Contains(j.Reason, "the 20,000 sandbox minutes of the plan on Depot are used up") {
+		t.Fatalf("over the budget: %s %q", j.State, j.Reason)
+	}
+	// A new billing period on Depot.
+	r.world.SetUsage(p.ID, model.PoolUsage{IncludedMin: 20000, IncludedUsedMin: 3}, nil)
+	r.advance(16 * 60)
+	r.run(20)
+	if j := r.job(c); j.State != model.JobCompleted {
+		t.Fatalf("after the reading: %s %q", j.State, j.Reason)
+	}
+}
+
+// A budget in dollars on Depot is what the sandboxes cost beyond the plan.
+func TestBudgetInDollarsOnDepot(t *testing.T) {
+	r := newPoolRig(t)
+	r.eng.Depot, r.eng.DepotBilling = r.world, r.world
+	p := r.depotPool("Depot", 1, func(p *model.Pool) { p.BudgetKind, p.BudgetUSD = model.BudgetDollars, 6 })
+	r.world.SetUsage(p.ID, model.PoolUsage{IncludedMin: 20000, IncludedUsedMin: 20500}, nil)
+	a := r.queue("acme/api", 1)
+	r.run(10)
+	if j := r.job(a); j.State != model.JobCompleted {
+		t.Fatalf("within the budget: %s %q", j.State, j.Reason)
+	}
+	r.world.SetUsage(p.ID, model.PoolUsage{IncludedMin: 20000, IncludedUsedMin: 21000}, nil)
+	r.advance(16 * 60)
+	r.pass(2)
+	if got := engine.PoolSpent(r.poolRow(p.ID), nil, r.clock.Load()); got != 6 {
+		t.Fatalf("spent: %v", got)
+	}
+	b := r.queue("acme/api", 1)
+	r.pass(2)
+	if j := r.job(b); j.State != model.JobQueued || !strings.Contains(j.Reason, "have cost $6 beyond the plan, and the budget of Depot is $6") {
+		t.Fatalf("over the budget: %s %q", j.State, j.Reason)
+	}
+	// Without a reading its budget rests on nothing: it waits.
+	r.world.SetUsage(p.ID, model.PoolUsage{}, fmt.Errorf("depot does not answer"))
+	r.advance(4 * 3600)
+	r.pass(3)
+	if j := r.job(b); !strings.Contains(j.Reason, "waits for its usage from Depot") {
+		t.Fatalf("without a reading: %q", j.Reason)
+	}
+}

@@ -874,19 +874,17 @@ func (e *Engine) compareContainers(ctx context.Context, w model.Worker, list []C
 			continue
 		}
 		what := "its container is gone"
-		run := ""
+		run, where := "", ""
 		if model.IsPool(w.ID) {
-			run = e.runNoun(r.WorkerID)
+			run, where = e.runNoun(r.WorkerID)
 		}
 		switch {
 		case model.IsPool(w.ID) && !ok:
 			what = "its " + run + " is gone"
 		case model.IsPool(w.ID) && c.ExitCode == 0:
 			what = "its " + run + " ended"
-		case model.IsPool(w.ID) && strings.HasSuffix(run, "CircleCI"):
-			what = "its " + run + " failed or was cancelled; its log on CircleCI says why"
 		case model.IsPool(w.ID):
-			what = "its " + run + " failed or was cancelled; its log on GitHub says why"
+			what = "its " + run + " failed or was cancelled; its log on " + where + " says why"
 		case ok:
 			what = fmt.Sprintf("its container exited with code %d", c.ExitCode)
 		}
@@ -956,7 +954,7 @@ func (e *Engine) compareContainers(ctx context.Context, w model.Worker, list []C
 			}
 			_ = e.st.Tx(func(tx *store.Tx) error {
 				if model.IsPool(w.ID) {
-					event(tx, model.LevelWarn, "pool.orphan", "Stopped a run of the relay workflow or a pipeline on CircleCI for "+name+", which no runner belongs to", 0, "", 0)
+					event(tx, model.LevelWarn, "pool.orphan", "Stopped a run of the relay workflow, a pipeline on CircleCI or a sandbox on Depot for "+name+", which no runner belongs to", 0, "", 0)
 					return nil
 				}
 				event(tx, model.LevelWarn, "worker.orphan", "Removed leftover containers of "+name+", which no runner belongs to", 0, "", w.ID)
