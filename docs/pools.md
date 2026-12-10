@@ -248,8 +248,8 @@ address: it goes on while the Cloudflare tunnel is down.
 **Set it up**
 
 1. **Create an API token** of your organisation on Depot: [its settings](https://depot.dev/orgs/_/settings), **API
-   Tokens**. It must be one of the organisation; the token of a project (`depot_project_…`) may only build images. Depot names the
-   organisation of a token only by its projects, so there must be one (a new organisation has one called *default*).
+   Tokens**. It must be one of the organisation; the token of a project (`depot_project_…`) may only build images. Depot
+   names the organisation of a token only by its projects, so there must be one (a new organisation has *default*).
    CI-Plane shows the organisation by its id, as it stands in the addresses of its pages on Depot.
 2. **Add a pool** on the **Pools** page: choose Depot, enter the token, and choose your plan on Depot, which Depot
    does not tell CI-Plane. The token becomes an **organisation on Depot**, kept encrypted and listed on the Pools page.

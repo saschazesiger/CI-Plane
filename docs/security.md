@@ -99,7 +99,7 @@ the same forever: with another key, the stored secrets cannot be decrypted, and 
 
 Secrets never go into logs, events or command lines. The runner's just-in-time configuration reaches the worker on
 standard input and is written into the runner container's environment file without ever appearing in a command line.
-Into a sandbox on Depot it goes as a file that the script reads and deletes before the job starts.
+Into a sandbox on Depot it goes as a variable of that script, which neither the job nor the logs on Depot show.
 
 ## 🧨 What privileged means
 
