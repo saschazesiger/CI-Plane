@@ -83,6 +83,7 @@ log: `docker logs ci-plane`.
 | *This repository is public* | A pool's runs show the names of your runners. | Use a private relay repository. |
 | *the runner did not connect to GitHub within 600 seconds* | The provider had no machine free, the minutes or the spending limit are used up, or the machine's label is wrong. | Open the run in the relay repository's *Actions* tab: its log says why. Check the label against the provider's list. |
 | *its run of the relay workflow failed or was cancelled* | The run ended with an error, for example a runner image that could not be pulled. | The run's log on GitHub says why. A pool cannot pull an image that needs a login. |
+| *Depot refused the token of the pool* | The API token of the organisation on Depot was removed, or is one of a project. | Enter a new one under **Pools → Organisations on Depot** ([Depot](pools.md#-depot)). |
 
 ## ⏳ Jobs
 
@@ -104,6 +105,7 @@ The reason a job waits is shown in the job list and its timeline.
 | *The size … no longer exists in the settings* | The job was queued under a size of an earlier version that is gone. Re-run the job. |
 | *…; … pauses until … after … failed starts in a row* | A pool failed to start runners and pauses; the pool on the **Pools** page says why. Fix the cause, then **Try again now** ([Pools](pools.md#-when-a-pool-fails)). |
 | *…; … has used its … minutes of this month* | The pool's budget is used up. Raise it, or wait for the next month ([Pools](pools.md#-budget)). |
+| *… the … sandbox minutes of the plan on Depot are used up*, *the sandboxes on Depot have cost … beyond the plan, …* | The organisation on Depot has used what the pool's budget allows. Allow US dollars beyond the plan, raise them, or wait for the next billing period ([Pools](pools.md#-budget)). |
 | *…; … has cost … of its … this month*, *… only uses included minutes, and those of … are used up*, *… the budget of … for … is used up* | The pool's budget is used up. Raise it (on GitHub for its budgets), or wait for the next month ([Pools](pools.md#-budget)). |
 | *… the … included minutes of the plan are used up this month*, *… the … of the plan of … are used up this month* | The private repositories of the account have used the minutes its plan includes, and the pool's budget allows no paid usage. It takes jobs again next month, or when a budget on GitHub allows paid usage ([Pools](pools.md#-the-included-minutes)). |
 | *… waits for its usage from GitHub, as its budget rests on it; …* | CI-Plane cannot read the billing. For an organisation, give the app of the account *Administration: Read-only*; for a personal account, enter a new token with *Plan: Read-only* in the pool ([Pools](pools.md#-reading-githubs-billing)). |

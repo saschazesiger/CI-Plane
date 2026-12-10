@@ -146,7 +146,9 @@ func TestDepotPools(t *testing.T) {
 	if got := r.expect(r.local_("DELETE", "/api/depot-accounts/2", nil), 409); !strings.Contains(got.raw, "Depot 2") {
 		t.Fatalf("in use: %s", got.raw)
 	}
-	_ = r.st.Tx(func(tx *store.Tx) error { return tx.SaveRunner(model.Runner{ID: "r1", Name: "ci-plane-x-depot-r1", WorkerID: -2, State: model.RunnerRemoved}) })
+	_ = r.st.Tx(func(tx *store.Tx) error {
+		return tx.SaveRunner(model.Runner{ID: "r1", Name: "ci-plane-x-depot-r1", WorkerID: -2, State: model.RunnerRemoved})
+	})
 	r.expect(r.local_("DELETE", "/api/pools/2", nil), 200)
 	r.expect(r.local_("DELETE", "/api/depot-accounts/2", nil), 200)
 	r.expect(r.local_("DELETE", "/api/depot-accounts/2", nil), 404)

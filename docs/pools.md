@@ -4,9 +4,10 @@ This page covers pools: what they are and when to use one, the providers, how a 
 tiers, the budget, the pause after failures, what it costs and what can go wrong.
 
 A **pool** is a source of runners that CI-Plane does not run itself: machines of GitHub, of Blacksmith, of any
-other provider whose machines run GitHub Actions jobs by a `runs-on` label, or of CircleCI
-([below](#-circleci)). CI-Plane starts a runner there through a
-small workflow in a private repository of yours, the **relay repository**. The job's workflow stays as it is: the job
+other provider whose machines run GitHub Actions jobs by a `runs-on` label, of CircleCI
+([below](#-circleci)), or of Depot ([below](#-depot)). CI-Plane starts a runner there through a
+small workflow in a private repository of yours, the **relay repository**; on CircleCI through a pipeline, and on
+Depot directly, without a repository. The job's workflow stays as it is: the job
 keeps its labels (`ci-plane`, maybe `large`), and GitHub gives it to the runner CI-Plane started, like to any runner
 with those labels.
 
@@ -25,9 +26,10 @@ to:
 | **GitHub-hosted runners** | `ubuntu-latest` | none by default: enter the label of a [larger runner](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) of your plan, if you have one | Uses the Actions minutes of the relay repository's owner. |
 | **Blacksmith** | `blacksmith-4vcpu-ubuntu-2404` | `blacksmith-8vcpu-ubuntu-2404` | Organisations only: [Blacksmith's GitHub App](https://docs.blacksmith.sh/blacksmith-runners/overview) must be installed on the organisation of the relay repository. Blacksmith bills its own minutes. |
 | **Another provider** | the label the provider gives you | the label the provider gives you, or none | Any provider whose machines run GitHub Actions jobs by a `runs-on` label, set up for the relay repository. See [Future work](future.md#-other-providers-of-github-actions-runners) for providers that should work but are untested. |
+| **Depot** | sandbox `2x8` (2 CPUs, 8 GB) | sandbox `4x16` (4 CPUs, 16 GB) | CI-Plane starts the runner in a sandbox through Depot's API: no repository, no GitHub App and no tunnel needed ([below](#-depot)). Uses the sandbox minutes of the organisation on Depot. |
 | **CircleCI** | resource class `medium` (2 vCPUs, 7.5 GB) | resource class `large` (4 vCPUs, 15 GB) | Not a provider of GitHub Actions runners: CI-Plane starts the runner through a pipeline of a CircleCI project instead of the relay workflow ([below](#-circleci)). Uses the credits of the project's organisation. |
 
-The provider is only the preset a pool starts from: all pools but those on CircleCI work the same way, and differ
+The provider is only the preset a pool starts from: all pools but those on CircleCI and Depot work the same way, and differ
 only in the labels of their machines. The machine must have Docker, `curl` and `jq`, as GitHub-hosted Ubuntu machines and Blacksmith's do.
 
 ## 🔁 How a runner starts on a pool
@@ -70,8 +72,9 @@ In the interface, such jobs run on the pool as their worker.
 
 ## 🧰 Set up a pool
 
-**Add pool** asks two things: where the runners run, **GitHub-hosted runners** or **CircleCI**, and the repository
-they start from. Everything else happens by itself.
+**Add pool** asks two things: where the runners run, **GitHub-hosted runners**, **CircleCI** or **Depot**, and the
+repository they start from; on Depot, which has none, the organisation there ([below](#-depot)). Everything else
+happens by itself.
 
 1. **Create a private repository** for the relay, for example `acme/ci-plane-relay`, in the account whose minutes
    the pool should use. Its owner pays the minutes. It must be private: its runs show the names of your runners. It
@@ -98,7 +101,7 @@ the workflow on GitHub** opens GitHub's editor with it filled in. Pools of Black
 working and can still be changed.
 
 The workflow needs CI-Plane's public address, which the [Cloudflare tunnel](cloudflare.md) provides; while the tunnel
-is down, no pool takes jobs. Requests to `/webhook` and below pass Cloudflare Access without a login, so nothing has
+is down, only pools on Depot take jobs. Requests to `/webhook` and below pass Cloudflare Access without a login, so nothing has
 to change there.
 
 One pool serves jobs of all your accounts and repositories. Runners are registered where the job is, as always: on
@@ -217,6 +220,69 @@ minutes or in credits of CircleCI, [below](#-budget))
 - **Changing the provider or the project** of a pool waits until no runner is on it: its runners are removed where
   they were started.
 
+## 📦 Depot
+
+A **sandbox** of [Depot](https://depot.dev/docs/sandboxes/overview) is a machine of its own, a microVM with Docker,
+that Depot's API hands out within seconds. CI-Plane starts one per runner and runs the runner in it, in the same two
+containers with the same script as on a worker ([below](#-the-same-environment-everywhere)). GitHub gives it the job
+by its labels, as everywhere.
+
+```mermaid
+sequenceDiagram
+  participant G as GitHub
+  participant M as CI-Plane
+  participant D as Depot (sandbox)
+  M->>G: register a just-in-time runner (as always)
+  M->>D: create a sandbox under the runner's name
+  M->>D: write the runner's configuration into it, run the start script
+  D->>D: start the job's Docker daemon and the runner container
+  D->>G: the runner connects and takes the job
+  G->>M: workflow_job in_progress, completed
+  M->>G: remove the registration
+  M->>D: end the sandbox
+```
+
+Nothing on Depot ever calls CI-Plane. So such a pool needs no repository, no GitHub App of Depot and no public
+address: it goes on while the Cloudflare tunnel is down.
+
+**Set it up**
+
+1. **Create an API token** of your organisation on Depot: [its settings](https://depot.dev/orgs/_/settings), **API
+   Tokens**. It must be one of the organisation; the token of a project (`depot_project_…`) may only build images.
+2. **Add a pool** on the **Pools** page: choose Depot, enter the token, and choose your plan on Depot, which Depot
+   does not tell CI-Plane. The token becomes an **organisation on Depot**, kept encrypted and listed on the Pools page.
+   More pools can use it, for example one for larger sandboxes; an organisation that pools use cannot be removed.
+3. **Check** says *Ready*, or what is still missing.
+
+**Defaults**, under **More settings**: sandboxes `2x8` and `4x16`, tier 9 for jobs that have waited 3 minutes,
+5 runners, and only the included minutes of the plan as the budget.
+
+**Fields of a pool on Depot** (the others are those of every pool, [below](#-fields))
+
+| Field | Default | Meaning |
+|---|---|---|
+| Organisation on Depot | the first one connected | Whose plan pays for the sandboxes. |
+| Depot plan | Developer | Developer (2,000 sandbox minutes a month), Startup (20,000) or Business (by contract). |
+| Sandbox size for standard and large jobs | `2x8`, `4x16` | CPUs x GB of memory: an even number of 2 to 64 CPUs with 4 GB or more, up to 4 GB for each CPU. With `-arm` at the end, like `4x16-arm`, a sandbox on ARM, for an image of ARM. |
+
+**What to know**
+
+- **Sandboxes, not Depot's runners of GitHub Actions.** Depot sells both, with separate included minutes. Its
+  [runners](https://depot.dev/docs/github-actions/overview) (`runs-on: depot-ubuntu-24.04`) work in organisations
+  only, and could be a pool of the relay workflow ([Future work](future.md#-other-providers-of-github-actions-runners)).
+- **Minutes.** Depot counts sandbox minutes at 2 CPUs, by the second, from the start of the sandbox to its end: a
+  minute of `4x16` uses two. Depot CI and all other sandboxes of the organisation use the same minutes.
+- **Price.** Beyond the plan, Depot bills $0.00005 per CPU and second: $0.006 a minute for 2 CPUs, $0.012 for 4.
+  Credits you have on Depot pay for it. [Budget](#-budget) says how to allow that.
+- **Time.** A sandbox lives up to 24 hours, so *A job may run at most* in the settings is the limit of a job.
+- **A sandbox never outlives its runner for long.** CI-Plane ends it when the job is over. While CI-Plane is away, it
+  ends by itself: after the runner has exited, and when no job came within 20 minutes.
+- **Not in the job:** the sandbox joins neither the tailnet of the organisation nor gets its token for Depot Cache,
+  as a job finds neither on a worker.
+- **Security.** The runner's configuration goes into the sandbox as a file only its user and root can read, and the
+  script deletes it before the job starts; Depot's pages show the sandbox under the runner's name, with its script, but
+  not the configuration. The API token is kept encrypted and sent to Depot's API only.
+
 ## 🪜 Tiers
 
 A pool has a tier from 1 to 9, like a worker ([Workers](workers.md#-tiers)). The lowest tier with room wins.
@@ -224,7 +290,7 @@ Inside a tier, your own workers go first, because their capacity is there anyway
 their order on the page. So a pool in tier 1 is used before the workers in tier 2, and a pool in tier 9 only when no
 worker has room.
 
-A pool has room when it is switched on, the tunnel is connected, it has a machine for the job's size, fewer runners
+A pool has room when it is switched on, the tunnel is connected (on Depot it need not be), it has a machine for the job's size, fewer runners
 than *Runners at the same time* are on it, its budget is not used up, it is not [pausing](#-when-a-pool-fails), and
 the job has waited as long as *Use* asks.
 
@@ -250,14 +316,14 @@ A job whose last start failed on a pool tries anything else first, as on a worke
 | Field | Default | Range | Meaning |
 |---|---|---|---|
 | Name | the provider's | up to 40 characters | Unique among pools and workers. |
-| Provider | GitHub-hosted runners | GitHub-hosted runners, CircleCI; Blacksmith and another provider for pools of earlier versions | Fills in the machines. CircleCI has fields of its own ([above](#-circleci)). |
+| Provider | GitHub-hosted runners | GitHub-hosted runners, CircleCI, Depot; Blacksmith and another provider for pools of earlier versions | Fills in the machines. CircleCI and Depot have fields of their own ([CircleCI](#-circleci), [Depot](#-depot)). |
 | Repository | | a private repository CI-Plane sees | The relay repository with `.github/workflows/ci-plane-relay.yml`. Its owner pays the minutes. |
 | Tier | 9 | 1 to 9 | 1 is used first; workers of the same tier go first. |
 | Use | for jobs that have waited 3 minutes | at once, or 0 minutes to 24 hours | Only jobs that have waited this long for room go to the pool. |
 | Runners at the same time | 5 | 1 to 100 | Your plan or provider may have its own limit of parallel jobs. |
 | Machine for standard jobs | see [Providers](#-providers) | a `runs-on` label | |
 | Machine for large jobs | see [Providers](#-providers) | a `runs-on` label, or empty | Empty: large jobs do not go to this pool. |
-| Budget | runner minutes, 0 (no limit) | runner minutes (0 to 10,000,000), US dollars (1 to 1,000,000), only the included minutes, the budgets set on GitHub, credits (1 to 100,000,000) | Per calendar month. Dollars, included minutes and the budgets on GitHub are for GitHub-hosted runners only, credits for pools on CircleCI. See [below](#-budget). |
+| Budget | runner minutes, 0 (no limit) | runner minutes (0 to 10,000,000), US dollars (1 to 1,000,000), only the included minutes, the budgets set on GitHub, credits (1 to 100,000,000) | Per calendar month. The budgets on GitHub are for GitHub-hosted runners only, dollars and included minutes for those and for Depot, credits for pools on CircleCI. See [below](#-budget). |
 | Enterprise | empty | the short name of an enterprise | Only for *the budgets set on GitHub*, when the organisation belongs to an enterprise. See [below](#-budget). |
 | Token to read the billing | | a token of a person | For a relay repository of a personal account, and for the budgets of an enterprise. See [below](#-reading-githubs-billing). |
 | On | on | | Off: the pool takes no new jobs; its runners finish. |
@@ -274,8 +340,8 @@ are five kinds:
 | Budget | The pool stops when | For |
 |---|---|---|
 | **Runner minutes** | its runners have used this many minutes this month | every provider |
-| **US dollars** | GitHub bills this much for the Actions minutes of its relay repository this month, priced per machine | GitHub-hosted runners |
-| **Only the included minutes** | GitHub bills the owner anything for Actions minutes this month, in any repository | GitHub-hosted runners |
+| **US dollars** | GitHub bills this much for the Actions minutes of its relay repository this month, priced per machine; on Depot, the sandboxes of the organisation have cost this much beyond its plan | GitHub-hosted runners, Depot |
+| **Only the included minutes** | GitHub bills the owner anything for Actions minutes this month, in any repository; on Depot, the sandbox minutes of the plan are used up | GitHub-hosted runners, Depot |
 | **The budgets set on GitHub** | a budget on GitHub that stops usage and covers the relay repository's Actions minutes is used up | GitHub-hosted runners of organisations |
 | **Credits** | the pipelines of its project have used this many credits of CircleCI this month | CircleCI |
 
@@ -295,7 +361,16 @@ nothing. Other projects of the same organisation on CircleCI use the same credit
 the pool a budget that leaves room for them. The month is the calendar month in UTC; CircleCI may renew the credits
 of a plan on another day.
 
-**US dollars** are what GitHub bills after the included minutes, as its usage report says, per machine at its own
+**On Depot**, CI-Plane reads every 15 minutes how many sandbox minutes the whole organisation has used in Depot's
+current billing period, which may begin on another day than the first, and compares them with those of the plan you
+chose. It adds what its own runners used since: runners that ended at the larger of the pool's sandboxes, so the pool
+rather stops a little early than late. *Only the included minutes* stops there. *US dollars* goes on beyond them,
+until the minutes above the plan cost this much at Depot's list price: the way to use credits you have on Depot. The
+fee of the plan itself is not in it, and Depot tells CI-Plane neither your credits nor a price of your own. Two pools
+of the same organisation see the same minutes, so the lower budget of the two stops its pool first. On the Business
+plan, whose minutes and prices CI-Plane does not know, only runner minutes work.
+
+**US dollars** are, for GitHub-hosted runners, what GitHub bills after the included minutes, as its usage report says, per machine at its own
 price. GitHub shows its numbers a few hours late, so CI-Plane adds the minutes it counted that GitHub does not show yet,
 at the average list price of the latest reading that had minutes, this month's or an earlier one: the pool rather
 stops a little early than late. Before GitHub has shown any minute of the relay repository, CI-Plane knows no price,
@@ -405,7 +480,7 @@ The pool shows why it pauses and until when, and a waiting job's reason says so:
 
 ## 🧱 The same environment everywhere
 
-On a pool's machine, the relay workflow (or the pipeline on CircleCI) starts the same two containers as on a worker, with the same start script:
+On a pool's machine, the relay workflow (or the pipeline on CircleCI, or CI-Plane itself in a sandbox on Depot) starts the same two containers as on a worker, with the same start script:
 the job's own Docker daemon (`docker:dind`) and the runner image from the settings
 ([How it works](how-it-works.md#-on-the-worker)). A job finds the same tools, the same paths and its own Docker
 wherever it runs. Left out there is what only makes sense on a server that is shared and kept:
@@ -438,7 +513,7 @@ A standard GitHub-hosted machine of a private repository has fewer CPUs than the
 | The runner is not online within ten minutes (no machine free, parallel job limit) | The runner is given up, the job goes back to the queue, and the pool pauses ([above](#-when-a-pool-fails)). |
 | The run ends before its runner took the job | Like a runner that exits on a worker: the job goes back to the queue with growing waits. |
 | The run is cancelled or the machine dies while the job runs | Like a lost worker: once GitHub fails the job, CI-Plane has GitHub run it again ([Reliability](reliability.md#-a-job-whose-worker-is-lost)). |
-| The job runs into the six hours a run of the relay workflow may take, or the hours of the plan on CircleCI | CI-Plane ends the runner ten minutes earlier, as a job that ran too long. It is not run again. *A job may run at most* applies as well, if it is shorter. |
+| The job runs into the six hours a run of the relay workflow may take, the hours of the plan on CircleCI, or the 24 hours of a sandbox on Depot | CI-Plane ends the runner ten minutes earlier, as a job that ran too long. It is not run again. *A job may run at most* applies as well, if it is shorter. |
 | The job is taken by another runner meanwhile | The runner on the pool is not needed: its registration is removed and its run is stopped. |
 | CI-Plane restarts while runs start | The configurations waiting to be collected are stored encrypted, so the runs still get them. |
 | CI-Plane is down while runners wait on a pool | Each stops by itself after 20 minutes without a job. A job that is running finishes. |

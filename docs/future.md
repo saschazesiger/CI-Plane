@@ -13,12 +13,18 @@ later. Nothing here works today unless it says so.
 
 [Pools](pools.md) start a runner of GitHub Actions through a workflow on a machine of GitHub Actions. A CI service
 that is not a provider of GitHub Actions runners needs an adapter of its own: another way to start the machine,
-and another way for the machine to prove who it is when it collects the runner. CircleCI has one.
+and another way for the machine to prove who it is when it collects the runner, unless CI-Plane starts the runner on
+it itself. CircleCI and Depot have one.
 
 ### CircleCI ✅
 
 Built in: see [Pools on CircleCI](pools.md#-circleci). Its tests cover it against a simulated CircleCI; a test run
 by hand (`internal/circleci/live_test.go`) runs a GitHub Actions job on a machine of a real CircleCI project.
+
+### Depot ✅
+
+Built in, in Depot's sandboxes: see [Pools on Depot](pools.md#-depot). Its tests cover it against a simulated Depot; a
+test run by hand (`internal/depot/live_test.go`) runs a GitHub Actions job in a real sandbox.
 
 ### Travis CI 📝 (not recommended)
 
@@ -32,7 +38,8 @@ The same adapter idea through API v3 (`POST /repo/{slug}/requests` with a custom
 ## 🏊 Other providers of GitHub Actions runners
 
 🧪 Providers whose machines run GitHub Actions jobs by a `runs-on` label should work today as **Another provider**:
-Depot, Namespace, Ubicloud, WarpBuild, BuildJet. They are **untested**. What to check for each:
+Depot's runners of GitHub Actions (its sandboxes are [built in](pools.md#-depot)), Namespace, Ubicloud, WarpBuild,
+BuildJet. They are **untested**. What to check for each:
 
 - its GitHub App is installed on the relay repository (most need an organisation), whose account is connected as an
   account for runners;
@@ -45,12 +52,12 @@ Once one is tried, it could get a preset with its default labels, as Blacksmith 
 | Provider | Status |
 |---|---|
 | GitHub-hosted runners, Blacksmith | ✅ built in; see [Pools](pools.md#-providers) |
-| Depot, Namespace, Ubicloud, WarpBuild, BuildJet | 🧪 untested |
+| Depot's runners (`depot-ubuntu-24.04`), Namespace, Ubicloud, WarpBuild, BuildJet | 🧪 untested |
 
 ## 💡 Other ideas 📝
 
 - **Real minutes of other providers.** Pools of GitHub-hosted runners follow GitHub's billing, pools on CircleCI its
-  credits ([Budget](pools.md#-budget)); those of Blacksmith and others are counted by CI-Plane, as their providers
+  credits, pools on Depot its sandbox minutes ([Budget](pools.md#-budget)); those of Blacksmith and others are counted by CI-Plane, as their providers
   would need their own API.
 - **A registry login per pool.** A private runner image that needs a login cannot be pulled on a pool's machine
   today. A login stored encrypted per pool, handed to the run with the configuration, would allow it.

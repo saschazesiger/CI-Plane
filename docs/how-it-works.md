@@ -156,8 +156,8 @@ that has the free CPUs and the free memory of the size.
 your own hardware first and use an expensive machine only as overflow. After a failed start, the job tries another
 worker first.
 
-**Pools.** A [pool](pools.md) is a source of runners CI-Plane does not run itself: GitHub-hosted runners, Blacksmith
-or another provider. It has a tier like a worker. Inside a tier the workers go first, so a pool in tier 1 is used
+**Pools.** A [pool](pools.md) is a source of runners CI-Plane does not run itself: GitHub-hosted runners, CircleCI,
+Depot or another provider. It has a tier like a worker. Inside a tier the workers go first, so a pool in tier 1 is used
 before the workers of tier 2 (to use up free minutes first), and a pool in tier 9 only when no worker has room
 (overflow). A pool has room while fewer runners than its limit are on it, its monthly budget is not used up, it is
 not pausing after failed starts, and the job has waited as long as the pool asks. The budget of a pool of GitHub-hosted runners can

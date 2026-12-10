@@ -62,6 +62,8 @@ So:
   pipeline CI-Plane triggered for the runner, not a rerun with SSH nor a job with a context, whose config CircleCI
   reports to be CI-Plane's unchanged and without a setup workflow, of a project without environment variables, and
   hands each configuration to one job only.
+- [Pools on Depot](pools.md#-depot) need no address for anybody: CI-Plane starts the runner in the sandbox itself,
+  through Depot's API.
 
 ## 🔑 Login and sessions
 
@@ -78,7 +80,8 @@ So:
 ## 🔐 Secrets at rest
 
 The GitHub Apps' private keys, webhook secrets and client secrets, the tokens that read the billing of personal
-accounts and the budgets of enterprises for [pools](pools.md#-reading-githubs-billing), the Cloudflare API token, the tunnel token, and
+accounts and the budgets of enterprises for [pools](pools.md#-reading-githubs-billing), the API tokens of
+CircleCI and Depot for pools, the Cloudflare API token, the tunnel token, and
 CI-Plane's SSH private key are encrypted with AES-256-GCM before they go into the database.
 
 The key is `secret.key` in the data directory, created on first start (`/data/secret.key`, mode 600), or the value
@@ -96,6 +99,7 @@ the same forever: with another key, the stored secrets cannot be decrypted, and 
 
 Secrets never go into logs, events or command lines. The runner's just-in-time configuration reaches the worker on
 standard input and is written into the runner container's environment file without ever appearing in a command line.
+Into a sandbox on Depot it goes as a file that the script reads and deletes before the job starts.
 
 ## 🧨 What privileged means
 

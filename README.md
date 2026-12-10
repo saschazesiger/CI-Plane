@@ -35,7 +35,7 @@ One container with a web interface. Every job gets a fresh runner and its own Do
 | ⚖️ **Placed by real load** | A job goes to the worker that is least busy right now, and to none that is busy, whether with jobs or with other work. No CPU limits: a job uses every CPU that is free. |
 | 🎚️ **CPU priority per worker** | Add servers that are in use for other things: in the background, jobs only get the CPU nothing else wants. |
 | 🪜 **Tiers** | Fill your own hardware first; use the expensive machine only when tier 1 is full. |
-| 🏊 **Pools of other providers** | GitHub-hosted runners, Blacksmith or another provider as overflow, or to use up free minutes first, with the same containers as on a worker and a monthly budget. |
+| 🏊 **Pools of other providers** | GitHub-hosted runners, CircleCI or Depot as overflow, or to use up free minutes first, with the same containers as on a worker and a monthly budget. |
 | 🛟 **Survives what goes wrong** | Lost webhooks, restarts in the middle of a step, dead servers: every step is stored before it runs and compared with GitHub every minute. |
 | 🧙 **Set up from the browser** | A five-step assistant creates the GitHub App, the Cloudflare tunnel and the login, and connects your first server. |
 | 🔑 **No agent on workers** | A worker needs Docker and an SSH login. CI-Plane runs plain `docker` commands over SSH. |
