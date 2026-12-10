@@ -92,7 +92,7 @@ happens by itself.
    | Machines | `ubuntu-latest`; none for large jobs |
    | Tier, use | 9, for jobs that have waited 3 minutes |
    | Runners at the same time | 5 |
-   | Budget | an organisation: only the included minutes; a personal account: runner minutes, no limit (GitHub lets no app read its billing) |
+   | Budget | an organisation: only the included minutes; a personal account: no limit (GitHub lets no app read its billing) |
 
 4. **Check** says *Ready*, or what is still missing: the tunnel, the app's permission, or a disabled workflow.
 
@@ -291,20 +291,22 @@ address: it goes on while the Cloudflare tunnel is down.
 ## 🪜 Tiers
 
 A pool has a tier from 1 to 9, like a worker ([Workers](workers.md#-tiers)). The lowest tier with room wins.
-Inside a tier, your own workers go first, because their capacity is there anyway; the pools of a tier are tried in
-their order on the page. So a pool in tier 1 is used before the workers in tier 2, and a pool in tier 9 only when no
-worker has room.
+Inside a tier, workers and pools take turns: the next job goes to the one with room whose last job is the longest ago,
+so the jobs spread evenly, whatever the order on the page. A pool in tier 1 is used before the workers in tier 2, and
+a pool in tier 9 only when nothing in the lower tiers has room. To fill your own workers before a pool, give the pool
+a higher tier than theirs.
 
 A pool has room when it is switched on, the tunnel is connected (on Depot it need not be), it has a machine for the job's size, fewer runners
 than *Runners at the same time* are on it, its budget is not used up, it is not [pausing](#-when-a-pool-fails), and
-the job has waited as long as *Use* asks.
+the job has waited as long as *Use* asks. So for an even share of a tier, its pools are used *at once*: one for jobs
+that have waited a while only joins in for those.
 
 **Overflow.** Your workers in tiers 1 and 2; GitHub-hosted runners in tier 9, used only for jobs that have waited
 3 minutes. A short burst waits for your workers; a long queue spills over.
 
 | Pool | Tier | Use | Runners at the same time | Budget |
 |---|---|---|---|---|
-| GitHub | 9 | for jobs that have waited 3 minutes | 5 | 0 (no limit) |
+| GitHub | 9 | for jobs that have waited 3 minutes | 5 | no limit |
 
 **Free minutes first.** A GitHub pool in tier 1, used at once, with the budget *only the included minutes*, takes
 jobs before any worker until GitHub starts to bill the account for Actions minutes; then the workers take over until
@@ -323,12 +325,12 @@ A job whose last start failed on a pool tries anything else first, as on a worke
 | Name | the provider's | up to 40 characters | Unique among pools and workers. |
 | Provider | GitHub-hosted runners | GitHub-hosted runners, CircleCI, Depot; Blacksmith and another provider for pools of earlier versions | Fills in the machines. CircleCI and Depot have fields of their own ([CircleCI](#-circleci), [Depot](#-depot)). |
 | Repository | | a private repository CI-Plane sees | The relay repository with `.github/workflows/ci-plane-relay.yml`. Its owner pays the minutes. |
-| Tier | 9 | 1 to 9 | 1 is used first; workers of the same tier go first. |
+| Tier | 9 | 1 to 9 | 1 is used first; the workers and pools of a tier take turns. |
 | Use | for jobs that have waited 3 minutes | at once, or 0 minutes to 24 hours | Only jobs that have waited this long for room go to the pool. |
 | Runners at the same time | 5 | 1 to 100 | Your plan or provider may have its own limit of parallel jobs. |
 | Machine for standard jobs | see [Providers](#-providers) | a `runs-on` label | |
 | Machine for large jobs | see [Providers](#-providers) | a `runs-on` label, or empty | Empty: large jobs do not go to this pool. |
-| Budget | runner minutes, 0 (no limit) | runner minutes (0 to 10,000,000), US dollars (1 to 1,000,000), only the included minutes, the budgets set on GitHub, credits (1 to 100,000,000) | Per calendar month. The budgets on GitHub are for GitHub-hosted runners only, dollars and included minutes for those and for Depot, credits for pools on CircleCI. See [below](#-budget). |
+| Budget | no limit | no limit, runner minutes (1 to 10,000,000), US dollars (1 to 1,000,000), only the included minutes, the budgets set on GitHub, credits (1 to 100,000,000) | Per calendar month. The budgets on GitHub are for GitHub-hosted runners only, dollars and included minutes for those and for Depot, credits for pools on CircleCI. See [below](#-budget). |
 | Enterprise | empty | the short name of an enterprise | Only for *the budgets set on GitHub*, when the organisation belongs to an enterprise. See [below](#-budget). |
 | Token to read the billing | | a token of a person | For a relay repository of a personal account, and for the budgets of an enterprise. See [below](#-reading-githubs-billing). |
 | On | on | | Off: the pool takes no new jobs; its runners finish. |
@@ -340,7 +342,8 @@ A pool with runners on it cannot be removed: switch it off, wait until they are 
 The budget limits what a pool uses per calendar month, in UTC. When it is used up, the pool takes no new jobs until
 the first day of the next month or until the budget allows it again; runners already on it finish. The event *… has
 used …* or *… has cost …* appears on the overview, and a waiting job's reason says why the pool is left out. There
-are five kinds:
+are five kinds, and **No limit**, with which the pool never stops because of its usage and the provider bills whatever
+its plan does not include:
 
 | Budget | The pool stops when | For |
 |---|---|---|
@@ -373,7 +376,8 @@ rather stops a little early than late. *Only the included minutes* stops there. 
 until the minutes above the plan cost this much at Depot's list price: the way to use credits you have on Depot. The
 fee of the plan itself is not in it, and Depot tells CI-Plane neither your credits nor a price of your own. Two pools
 of the same organisation see the same minutes, so the lower budget of the two stops its pool first. On the Business
-plan, whose minutes and prices CI-Plane does not know, only runner minutes work.
+plan, whose minutes and prices CI-Plane does not know, only runner minutes or no limit work. On the other plans, the
+pool shows its cost beyond the plan and the included minutes with every budget, also without a limit.
 
 **US dollars** are, for GitHub-hosted runners, what GitHub bills after the included minutes, as its usage report says, per machine at its own
 price. GitHub shows its numbers a few hours late, so CI-Plane adds the minutes it counted that GitHub does not show yet,

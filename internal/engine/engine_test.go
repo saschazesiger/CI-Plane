@@ -910,9 +910,9 @@ func TestJobsFollowTheMeasuredLoad(t *testing.T) {
 	}
 }
 
-// Inside a tier the worker with the larger idle share gets the job, however
-// many runners are on it.
-func TestLeastBusyWorkerInATierWins(t *testing.T) {
+// Inside a tier the first job goes to the worker with the larger idle share,
+// and the next one to the other, whatever their load.
+func TestWorkersOfATierTakeTurns(t *testing.T) {
 	r := newRig(t)
 	a := r.workerSized("alpha", 1, 16, 64*1024)
 	b := r.workerSized("beta", 1, 16, 64*1024)
@@ -923,12 +923,13 @@ func TestLeastBusyWorkerInATierWins(t *testing.T) {
 	if got := r.runner(r.job(j).RunnerID).WorkerID; got != b.ID {
 		t.Fatalf("job on worker %d, want the less busy worker %d", got, b.ID)
 	}
-	r.world.SetLoad(a.ID, 10)
-	r.world.SetLoad(b.ID, 50)
-	j = r.queue("acme/api", 5, "size-s")
-	r.pass(2)
-	if got := r.runner(r.job(j).RunnerID).WorkerID; got != a.ID {
-		t.Fatalf("job on worker %d, want the less busy worker %d", got, a.ID)
+	for i, want := range []int64{a.ID, b.ID, a.ID} {
+		r.advance(1)
+		j = r.queue("acme/api", 5, "size-s")
+		r.pass(2)
+		if got := r.runner(r.job(j).RunnerID).WorkerID; got != want {
+			t.Fatalf("job %d on worker %d, want worker %d", i, got, want)
+		}
 	}
 }
 

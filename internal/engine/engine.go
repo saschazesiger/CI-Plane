@@ -260,6 +260,9 @@ type Engine struct {
 	silent    map[int64]int64  // since when GitHub cannot be asked about a job, by job id
 	forgeErr  map[int64]string // why GitHub registers no runner for an account right now
 	pressure  bool             // the last pass left a job waiting for room
+	// turns is when each worker and pool last got a job, by worker id. Only
+	// Tick uses it; nil until the first one has read it from the store.
+	turns map[int64]int64
 }
 
 // New creates an engine.

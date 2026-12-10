@@ -162,7 +162,7 @@ func TestTiersOrderWorkersAndPools(t *testing.T) {
 	if x := r.runner(r.job(a).RunnerID); x.WorkerID != first.WorkerID() {
 		t.Fatalf("first job: %+v", x)
 	}
-	// It is full: the worker next. Inside a tier the worker goes first.
+	// It is full: tier 2 next, where nobody had a job yet: the worker first.
 	if x := r.runner(r.job(b).RunnerID); x.WorkerID != w.ID {
 		t.Fatalf("second job: %+v", x)
 	}
@@ -1375,5 +1375,79 @@ func TestPoolsOfOneOrganisationOnDepotShareItsMinutes(t *testing.T) {
 	a.Usage.OwnSec = 600
 	if got := engine.PoolIncluded(a, pools, runners, now); got != 19986 {
 		t.Fatalf("used after the reading: %v", got)
+	}
+}
+
+// Inside a tier everyone with room takes turns, workers and pools alike, and
+// a restart does not start the round anew. A higher tier gets nothing while
+// the tier has room.
+func TestWorkersAndPoolsOfATierTakeTurns(t *testing.T) {
+	r := newPoolRig(t)
+	w := r.workerSized("alpha", 1, 64, 256*1024)
+	v := r.workerSized("beta", 1, 64, 256*1024)
+	p := r.pool("First", 1, func(p *model.Pool) { p.Max = 50 })
+	q := r.pool("Second", 1, func(p *model.Pool) { p.Max = 50 })
+	waits := r.pool("Waits", 1, func(p *model.Pool) { p.Max, p.AfterSec = 50, 3600 })
+	later := r.pool("Later", 2, func(p *model.Pool) { p.Max = 50 })
+	count := func() map[int64]int {
+		n := map[int64]int{}
+		for _, x := range r.active() {
+			n[x.WorkerID]++
+		}
+		return n
+	}
+	// Twelve at once, in one pass.
+	for range 12 {
+		r.queue("acme/api", 10_000)
+	}
+	r.pass(1)
+	for _, id := range []int64{w.ID, v.ID, p.WorkerID(), q.WorkerID()} {
+		if got := count()[id]; got != 3 {
+			t.Fatalf("%d has %d of 12 jobs: %v", id, got, count())
+		}
+	}
+	// One by one, with restarts between them.
+	for range 8 {
+		r.advance(1)
+		r.boot()
+		r.eng.Relay = r.world
+		r.queue("acme/api", 10_000)
+		r.pass(1)
+	}
+	for _, id := range []int64{w.ID, v.ID, p.WorkerID(), q.WorkerID()} {
+		if got := count()[id]; got != 5 {
+			t.Fatalf("%d has %d of 20 jobs: %v", id, got, count())
+		}
+	}
+	if n := count(); n[waits.WorkerID()] != 0 || n[later.WorkerID()] != 0 {
+		t.Fatalf("too early: %v", n)
+	}
+}
+
+// Whoever has no room misses its turn; the others go on evenly, and it does
+// not get a pile of jobs when it has room again.
+func TestFullPoolMissesItsTurn(t *testing.T) {
+	r := newPoolRig(t)
+	p := r.pool("First", 1, func(p *model.Pool) { p.Max = 50 })
+	q := r.pool("Second", 1, func(p *model.Pool) { p.Max = 1 })
+	s := r.pool("Third", 1, func(p *model.Pool) { p.Max = 50 })
+	queue := func(n int) {
+		for range n {
+			r.queue("acme/api", 10_000)
+		}
+		r.pass(1)
+	}
+	queue(9)
+	if a, b, c := len(r.on(p)), len(r.on(q)), len(r.on(s)); a != 4 || b != 1 || c != 4 {
+		t.Fatalf("%d, %d, %d", a, b, c)
+	}
+	must(t, r.st.Tx(func(tx *store.Tx) error {
+		row, _ := tx.Pool(q.ID)
+		row.Max = 50
+		return tx.SavePool(row)
+	}))
+	queue(6)
+	if a, b, c := len(r.on(p)), len(r.on(q)), len(r.on(s)); a != 6 || b != 3 || c != 6 {
+		t.Fatalf("with room again: %d, %d, %d", a, b, c)
 	}
 }

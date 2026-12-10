@@ -703,11 +703,11 @@ func poolUsedSec(p model.Pool, runners []model.Runner, now int64) int64 {
 	return used
 }
 
-// pickPool chooses the pool for a job of size z: the first one in the order
-// of tiers that has a machine for the size and room. If a worker was found
-// (workerTier > 0), only a pool of a lower tier goes first; workers win
-// inside a tier, because their capacity is there anyway. Without a pool,
-// note says what the job waits for there, to be added to its reason.
+// pickPool chooses the pool for a job of size z: of the pools that have a
+// machine for the size and room, those of the lowest tier take turns. If a
+// worker was found (workerTier > 0), pools of a higher tier are left out.
+// Without a pool, note says what the job waits for there, to be added to
+// its reason.
 func (s *snapshot) pickPool(j model.Job, z model.Size, active map[int64]int, workerTier int) (model.Pool, bool, string) {
 	note := ""
 	say := func(text string) {
@@ -715,13 +715,13 @@ func (s *snapshot) pickPool(j model.Job, z model.Size, active map[int64]int, wor
 			note = "; " + text
 		}
 	}
-	var avoided *model.Pool
+	var best, avoided *model.Pool
 	for i, p := range s.pools {
 		if !p.Enabled || p.Machine(z.Name) == "" {
 			continue
 		}
-		if workerTier > 0 && p.Tier >= workerTier {
-			break // ordered by tier: the worker goes first from here on
+		if workerTier > 0 && p.Tier > workerTier || best != nil && p.Tier > best.Tier {
+			break // ordered by tier: the one found goes first from here on
 		}
 		switch {
 		case !s.status[p.WorkerID()].Connected:
@@ -743,9 +743,12 @@ func (s *snapshot) pickPool(j model.Job, z model.Size, active map[int64]int, wor
 		case j.AvoidWorker == p.WorkerID() && avoided == nil:
 			// Its last start failed there: anything else goes first.
 			avoided = &s.pools[i]
-		default:
-			return p, true, ""
+		case best == nil || s.turns[p.WorkerID()] < s.turns[best.WorkerID()]:
+			best = &s.pools[i]
 		}
+	}
+	if best != nil {
+		return *best, true, ""
 	}
 	if avoided != nil && workerTier == 0 {
 		return *avoided, true, ""

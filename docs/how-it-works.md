@@ -151,13 +151,15 @@ holds the memory of its size until its use shows in the measurement.
 **Eligible** is a worker that is switched on, online (connected, healthy, enough free disk) and not draining, and
 that has the free CPUs and the free memory of the size.
 
-**Order.** The lowest **tier** with room wins; inside a tier, the worker with the largest free share
-(the smaller of the free CPU share and the free memory share), which is the least busy one. Tiers let you fill
+**Order.** The lowest **tier** with room wins; inside a tier, the eligible workers and the pools with room
+take turns: the one whose last runner is the longest ago is next. The runners in the store say whose turn it is, so a
+restart does not start the round anew. Between two that never had a runner, a worker goes before a pool, and the less
+busy worker before the other. Tiers let you fill
 your own hardware first and use an expensive machine only as overflow. After a failed start, the job tries another
 worker first.
 
 **Pools.** A [pool](pools.md) is a source of runners CI-Plane does not run itself: GitHub-hosted runners, CircleCI,
-Depot or another provider. It has a tier like a worker. Inside a tier the workers go first, so a pool in tier 1 is used
+Depot or another provider. It has a tier like a worker. Inside a tier it takes turns with the workers; a pool in tier 1 is used
 before the workers of tier 2 (to use up free minutes first), and a pool in tier 9 only when no worker has room
 (overflow). A pool has room while fewer runners than its limit are on it, its monthly budget is not used up, it is
 not pausing after failed starts, and the job has waited as long as the pool asks. The budget of a pool of GitHub-hosted runners can

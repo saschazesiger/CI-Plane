@@ -157,12 +157,13 @@ func (s *snapshot) available(w model.Worker) bool {
 }
 
 // pick chooses the worker for a job of a size: the lowest tier that has
-// room, and in it the worker with the largest free share, which for CPU is
-// its measured idle share. Workers in skip
-// are left out. Without a worker it says why.
+// room, and in it the worker whose last job is the longest ago, so that the
+// workers of a tier take turns. Between two that never had one, it is the
+// one with the larger free share. Workers in skip are left out. Without a
+// worker it says why.
 func (s *snapshot) pick(z model.Size, caps map[int64]Capacity, skip map[int64]bool) (model.Worker, bool, string) {
 	var best model.Worker
-	found, bestShare := false, -1.0
+	found := false
 	anyAvailable, anyLargeEnough, memShort := false, false, false
 	for _, w := range s.workers { // ordered by tier, then position
 		if !s.available(w) {
@@ -188,8 +189,9 @@ func (s *snapshot) pick(z model.Size, caps map[int64]Capacity, skip map[int64]bo
 		if found && w.Tier > best.Tier {
 			break
 		}
-		if share := c.FreeShare(); share > bestShare {
-			best, bestShare, found = w, share, true
+		mine, others := s.turns[w.ID], s.turns[best.ID]
+		if !found || mine < others || mine == others && c.FreeShare() > caps[best.ID].FreeShare() {
+			best, found = w, true
 		}
 	}
 	switch {
@@ -313,13 +315,17 @@ func (e *Engine) schedule(s *snapshot) bool {
 			w, found, why = s.pick(z, caps, skip)
 		}
 		if e.hasPools() {
-			// A pool of a lower tier than the worker goes first; without a
-			// worker, the first pool that has room.
+			// A pool of a lower tier than the worker goes first, and in
+			// the same tier the one whose turn it is; without a worker,
+			// any pool that has room.
 			tier := 0
 			if found {
 				tier = max(w.Tier, 1)
 			}
 			p, ok, note := s.pickPool(j, z, onPool, tier)
+			if ok && found && p.Tier == tier && w.ID != j.AvoidWorker && s.turns[w.ID] <= s.turns[p.WorkerID()] {
+				ok = false
+			}
 			if ok {
 				if e.place(s, j, poolWorker(p), z, Capacity{}) {
 					onPool[p.ID]++
@@ -434,6 +440,14 @@ func (e *Engine) place(s *snapshot, j model.Job, w model.Worker, z model.Size, c
 	})
 	if err != nil {
 		e.logf("engine: place job %d: %v", j.ID, err)
+	}
+	if ok && err == nil {
+		// Jobs placed in one pass have the same time, but each is a turn.
+		last := s.now
+		for _, at := range s.turns {
+			last = max(last, at+1)
+		}
+		s.turns[w.ID] = last
 	}
 	return ok && err == nil
 }

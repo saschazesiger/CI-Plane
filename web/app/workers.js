@@ -27,7 +27,7 @@ const state = { openId: 0, saving: false, applied: null, sorted: null };
 function tierNote(tier, first, workers, pools) {
   if (!workers && !pools) return 'Empty: drag a worker here to use it only when the tiers above are full';
   const when = tier === first ? 'Used first' : 'Used when the tiers above are full or off';
-  return workers && pools ? `${when}; its workers before its pools` : when;
+  return workers + pools > 1 ? `${when}; takes turns` : when;
 }
 
 const byOrder = (x, y) => x.tier - y.tier || x.position - y.position || x.id - y.id;
@@ -343,7 +343,7 @@ const view = {
   html(d) {
     const action = `<a class="ds-btn ds-btn--filled" href="#/workers/add">${icon('plus', 16)}Add worker</a>` +
       (d.available ? `<a class="ds-btn" href="#/pools">${icon('cloud', 16)}Pools</a>` : '');
-    const lead = 'Your servers, and the pools of runners from other providers (set up under Pools). Tier 1 is used first; inside a tier your workers go first, the least busy one right now gets the job.';
+    const lead = 'Your servers, and the pools of runners from other providers (set up under Pools). Tier 1 is used first; inside a tier, everyone with room takes turns, so the jobs spread evenly.';
     if (!d.workers.length && !d.pools.length) {
       return head('Workers', lead, action) + `<section class="ds-card">${empty({ glyph: 'server', title: 'No worker yet',
         text: 'A worker is any Linux server CI-Plane reaches over SSH. Its setup is one command.' +
@@ -353,7 +353,7 @@ const view = {
     return head('Workers', lead, action) +
       '<section class="ds-card" aria-labelledby="workers-title">' +
         '<div class="ds-card__row"><h2 class="ds-card__title" id="workers-title">Order of use</h2></div>' +
-        '<p class="ds-muted" id="workers-move-hint">Drag a worker by its handle, or focus the handle and use the arrow keys, to change the order or move it to another tier. ' +
+        '<p class="ds-muted" id="workers-move-hint">Drag a worker by its handle, or focus the handle and use the arrow keys, to move it to another tier. ' +
           'A pool gets its tier under Edit.</p>' +
         `<ul class="ds-list ds-list--interactive" id="workers-list" aria-label="Workers and pools by tier">${itemsHtml(d)}</ul>` +
       '</section>';

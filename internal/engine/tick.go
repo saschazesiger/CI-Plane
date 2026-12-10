@@ -24,6 +24,9 @@ type snapshot struct {
 	jobs     []model.Job
 	job      map[int64]model.Job
 	pools    []model.Pool // by tier, then position
+	// turns is when a worker or pool was last given a job, by worker id:
+	// in a tier, the one for which it is the longest ago goes next.
+	turns map[int64]int64
 }
 
 func (e *Engine) load() (*snapshot, error) {
@@ -57,12 +60,19 @@ func (e *Engine) load() (*snapshot, error) {
 		if s.jobs, err = tx.OpenJobs(); err != nil {
 			return err
 		}
+		if e.turns == nil {
+			// After a start, the runners tell whose turn it is.
+			if e.turns, err = tx.LastRunners(); err != nil {
+				return err
+			}
+		}
 		s.pools, err = tx.Pools()
 		return err
 	})
 	if err != nil {
 		return nil, err
 	}
+	s.turns = e.turns
 	for _, w := range s.workers {
 		s.worker[w.ID] = w
 		s.status[w.ID] = e.fleet.Status(w.ID)

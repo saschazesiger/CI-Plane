@@ -72,9 +72,10 @@ Membership in the group `docker` is the only privilege the user gets, and it is 
 
 ## 🪜 Tiers
 
-Every worker has a tier from 1 to 9. CI-Plane fills the lowest tier first; inside a tier, the worker with the largest
-free share of CPU and memory, the least busy one, gets the job. A higher tier is only used when no worker of the
-lower tiers has the CPUs and memory free, or all are switched off, draining or offline.
+Every worker has a tier from 1 to 9. CI-Plane fills the lowest tier first; inside a tier, everyone takes turns: the
+next job goes to the worker or [pool](#pools) with room whose last job is the longest ago. So the jobs spread evenly
+over a tier, and one that is full just misses its turn. A higher tier is only used when nothing in the lower tiers has
+room: the CPUs and memory are taken, or all are switched off, draining or offline.
 
 Use tiers to keep a machine for overflow: your own servers in tier 1, a rented or shared machine in tier 2.
 
@@ -82,17 +83,18 @@ Use tiers to keep a machine for overflow: your own servers in tier 1, a rented o
 
 A [pool](pools.md) is a source of runners CI-Plane does not run itself: GitHub-hosted runners, CircleCI, Depot, or another
 provider of GitHub Actions runners. Pools are added on the **Pools** page and show in their tier next to
-the workers. Inside a tier the workers go first, so:
+the workers. Inside a tier, workers and pools take turns, so:
 
 | Pool in | Is used |
 |---|---|
+| the tier of your workers | as often as each of them, for an even share |
 | tier 1 | before the workers of tier 2 and up, for example to use up free minutes first |
 | tier 9 | only when no worker has room: overflow, for example for jobs that have waited 3 minutes |
 
 A pool can also wait until a job has waited a few minutes, run a limited number of runners at the same time, and stop
 at a monthly budget of minutes. Setup and details: [Pools](pools.md).
 
-On the **Workers** page, drag a row by its handle (or focus the handle and use the arrow keys) to change the order or
+On the **Workers** page, drag a row by its handle (or focus the handle and use the arrow keys) to
 move a worker to another tier; **Edit** in a worker's side sheet changes its name and tier.
 
 ## ⏸️ Switch off and drain

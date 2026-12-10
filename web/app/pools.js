@@ -156,6 +156,17 @@ function plainMeter(value, label, text) {
   return `<span class="ds-meter" role="meter" aria-label="${esc(label)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(value * 100)}" aria-valuetext="${esc(text)}" style="--ds-share: ${value.toFixed(3)}"></span>`;
 }
 
+/** Whether a pool's cost is known whatever its budget: on Depot it is, but for the contract of the Business plan. */
+const showsCost = (p) => isDepot(p) && !!usage(p).at && usage(p).includedMin > 0;
+
+/** The included minutes of Depot's plan in the row, where they are not its budget: they show with every budget. */
+function planMeterHtml(p) {
+  if (!showsCost(p) || p.limitMin > 0) return '<span class="cp-meter"></span>';
+  const short = (v) => (v || 0).toLocaleString('en', { notation: 'compact', maximumFractionDigits: 1 });
+  const text = `${num(p.includedUsedMin)} of ${num(usage(p).includedMin)}`;
+  return meterBlock('Included', `${short(p.includedUsedMin)} of ${short(usage(p).includedMin)}`, plainMeter(share(p.includedUsedMin, usage(p).includedMin), 'Included sandbox minutes of the plan this month', `${text} minutes`));
+}
+
 /** The budget of a pool in the row: what it used of what it may, with a meter where there is a limit. */
 function budgetMeterHtml(p) {
   const kind = budgetKind(p);
@@ -180,6 +191,7 @@ function budgetMeterHtml(p) {
     const text = `${p.usedMin} of ${p.budgetMin}`;
     return meterBlock('Minutes', text, meter(share(p.usedMin, p.budgetMin), `Runner minutes of ${p.name} this month`, `${text} minutes`));
   }
+  if (kind === 'minutes') return showsCost(p) ? meterBlock('Cost', `${usd(p.spentUsd)}, no limit`) : meterBlock('Minutes', `${num(p.usedMin)}, no limit`);
   return meterBlock('Minutes', `${num(p.usedMin)}${kind === 'free' ? ', included only' : ''}`);
 }
 
@@ -187,8 +199,7 @@ function poolMetersHtml(p) {
   const runners = `${p.active} of ${p.max}`;
   return '<span class="cp-meters">' +
     meterBlock('Runners', runners, plainMeter(share(p.active, p.max), `Runners of ${p.name} now`, runners)) +
-    budgetMeterHtml(p) +
-    '<span class="cp-meter"></span></span>';
+    budgetMeterHtml(p) + planMeterHtml(p) + '</span>';
 }
 
 /** The monthly budget of a pool in words. */
@@ -202,7 +213,7 @@ function budgetText(p) {
     case 'free': return p.limitMin ? `Only the ${num(p.limitMin)} minutes included in the plan of ${ownerOf(p.repo)}` : `Only the minutes included in the plan of ${ownerOf(p.repo)}`;
     case 'github': return `The budgets set on GitHub for ${planOwner(p)}` + (p.limitMin ? `: no paid usage, so the ${num(p.limitMin)} minutes of the plan` : '');
     case 'credits': return `${num(p.budgetCredits)} CircleCI credits`;
-    default: return p.budgetMin ? `${p.budgetMin.toLocaleString('en')} runner minutes` : 'No limit';
+    default: return p.budgetMin ? `${p.budgetMin.toLocaleString('en')} runner minutes` : isDepot(p) ? 'No limit: Depot bills everything beyond the plan' : 'No limit';
   }
 }
 
@@ -219,7 +230,7 @@ function budgetLinesHtml(p) {
   const kind = budgetKind(p);
   const u = usage(p);
   const bar = (v) => `<span class="ds-meter${v >= 1 ? ' ds-tone-error' : v >= 0.85 ? ' ds-tone-warning' : ''}" aria-hidden="true" style="--ds-share: ${Math.min(v, 1).toFixed(3)}"></span>`;
-  const minutesLine = (limit) => `<li><span>${p.limitMin > 0 ? 'Runner minutes of this pool' : 'Runner minutes'}</span><strong>${p.usedMin.toLocaleString('en')}${limit ? ` of ${limit.toLocaleString('en')}${p.budgetStop ? ', used up' : ''}` : kind === 'minutes' ? ', no limit' : ''}</strong>` +
+  const minutesLine = (limit) => `<li><span>${p.limitMin > 0 ? 'Runner minutes of this pool' : 'Runner minutes'}</span><strong>${p.usedMin.toLocaleString('en')}${limit ? ` of ${limit.toLocaleString('en')}${p.budgetStop ? ', used up' : ''}` : kind === 'minutes' && !showsCost(p) ? ', no limit' : ''}</strong>` +
     `${limit ? bar(share(p.usedMin, limit)) : ''}</li>`;
   let html = '';
   switch (kind) {
@@ -243,6 +254,7 @@ function budgetLinesHtml(p) {
       html += `<li><span>CircleCI credits</span><strong>${num(p.credits)} of ${num(p.budgetCredits)}${p.budgetStop && !p.budgetWaits ? ', used up' : ''}</strong>${bar(share(p.credits, p.budgetCredits))}</li>`;
       break;
     default:
+      if (showsCost(p)) html += `<li><span>Cost beyond the plan</span><strong>${usd(p.spentUsd)}${p.budgetMin ? '' : ', no limit'}</strong></li>`;
       if (isCircle(p)) html += `<li><span>Credits this month</span><strong>${num(p.credits)}</strong></li>`;
   }
   if (isDepot(p) && usage(p).at) {
@@ -421,7 +433,7 @@ function poolSheetHtml(p, d, workflowOpen) {
     ['Provider', esc(kindName(p.kind))],
     ...where,
     ['Started by', esc(appText(p, d))],
-    ['Tier', `${p.tier} <span class="ds-meta">(after the workers of tier ${p.tier})</span>`],
+    ['Tier', `${p.tier} <span class="ds-meta">(takes turns with the others of tier ${p.tier})</span>`],
     ['Use', esc(useText(p))],
     ['Runners at the same time', String(p.max)],
     [`${machine} for standard jobs`, `<code>${esc(p.standard)}</code>`],
@@ -568,7 +580,7 @@ async function removePool(p, opener) {
 /** What a provider calls its machines. */
 const machineName = (kind) => (isCircle(kind) ? 'Resource class' : isDepot(kind) ? 'Sandbox size' : 'Machine');
 
-const dlg = { pool: null, kind: '', values: null, accounts: [], touched: new Set() };
+const dlg = { pool: null, kind: '', values: null, accounts: [], touched: new Set(), budgetBefore: '' };
 /* The repository picker of a new pool, a DS.combobox. */
 let repoCombo = null;
 
@@ -778,17 +790,20 @@ const BUDGET_KINDS = [
   ['dollars', 'US dollars', 'What GitHub bills for the minutes of the repository, priced per machine.'],
   ['free', 'Only the included minutes', 'Stops once GitHub bills anything for the Actions minutes of the account this month.'],
   ['github', 'The budgets set on GitHub', 'Stops when a budget on GitHub that stops usage is used up. Organisations only.'],
+  ['none', 'No limit', 'The pool never stops because of its usage: GitHub bills what the plan does not include.'],
 ];
 
 const DEPOT_BUDGET_KINDS = [
   ['free', 'Only the included minutes', 'Stops once the sandbox minutes of the plan are used up, by Depot CI and other sandboxes of the organisation too.'],
   ['dollars', 'US dollars', 'Goes on beyond the included minutes, until this much is used at Depot\'s price. Credits you have on Depot pay for it.'],
   ['minutes', 'Runner minutes', 'CI-Plane counts the minutes of the runners it starts, whatever the plan includes.'],
+  ['none', 'No limit', 'The pool never stops because of its usage: Depot bills everything beyond the plan. CI-Plane still shows the cost.'],
 ];
 
 const CIRCLE_BUDGET_KINDS = [
   ['minutes', 'Runner minutes', 'CI-Plane counts the minutes of the runners it starts.'],
   ['credits', 'CircleCI credits', 'What CircleCI counts for the pipelines of the project, as it bills them.'],
+  ['none', 'No limit', 'The pool never stops because of its usage: CircleCI uses up the credits, or bills them.'],
 ];
 
 /** The repository the form has chosen, with its owner's type and whether a token is stored for it. */
@@ -798,10 +813,16 @@ function chosenRepo() {
   return (ctx.data.repos || []).find((r) => `${r.accountId}|${r.fullName}` === value) || null;
 }
 
+/** The budget as the form offers it: a budget of 0 minutes is no limit, which is a choice of its own. */
+const budgetChoice = (v) => ((v.budgetKind || 'minutes') === 'minutes' && !v.budgetMin ? 'none' : v.budgetKind);
+const pickedBudget = () => $('input[name="pool-budget-kind"]:checked')?.value || 'none';
+function pickBudget(kind) { $(`input[name="pool-budget-kind"][value="${kind}"]`).checked = true; }
+
 /** The budget's fields: for a pool of GitHub-hosted runners its kind, its amount and how CI-Plane reads GitHub's billing; on CircleCI minutes or credits; on Depot minutes, those of the plan, or dollars beyond them. */
 function budgetFieldsHtml(v) {
-  const kind = v.budgetKind || 'minutes';
-  const minutesInput = `<div class="ds-input-group"><input class="ds-input" id="pool-budget" data-field="budgetMin" type="number" min="0" step="1" inputmode="numeric" value="${v.budgetMin || ''}" placeholder="No limit" aria-describedby="pool-budget-hint"><span class="ds-input-group__suffix" aria-hidden="true">minutes</span></div>`;
+  const kind = budgetChoice(v);
+  const choice = dlg.kind === 'github' || isCircle(dlg.kind) || isDepot(dlg.kind);
+  const minutesInput = `<div class="ds-input-group"><input class="ds-input" id="pool-budget" data-field="budgetMin" type="number" min="0" step="1" inputmode="numeric" value="${v.budgetMin || ''}" ${choice ? '' : ' placeholder="No limit"'} aria-describedby="pool-budget-hint"><span class="ds-input-group__suffix" aria-hidden="true">minutes</span></div>`;
   const circle = isCircle(dlg.kind);
   const depot = isDepot(dlg.kind);
   if (dlg.kind !== 'github' && !circle && !depot) {
@@ -817,7 +838,7 @@ function budgetFieldsHtml(v) {
     // One field shows at a time; the long hint of credits needs the whole width.
     `<div class="${circle ? 'ds-stack' : 'ds-form-grid ds-form-grid--2'}">` +
       `<div class="ds-field" id="pool-budget-min-field"${kind === 'minutes' ? '' : ' hidden'}><label class="ds-field__label" for="pool-budget">Runner minutes per month</label>${minutesInput}` +
-        '<small class="ds-field__hint" id="pool-budget-hint">Empty or 0: no limit.</small></div>';
+        '<small class="ds-field__hint" id="pool-budget-hint">Per calendar month (UTC).</small></div>';
   if (circle) {
     return head +
       `<div class="ds-field" id="pool-budget-credits-field"${kind === 'credits' ? '' : ' hidden'}><label class="ds-field__label" for="pool-budget-credits">CircleCI credits per month</label>` +
@@ -852,7 +873,7 @@ function budgetFieldsHtml(v) {
 /** Shows the fields that belong to the chosen budget and to the owner of the chosen repository. */
 function syncBudgetFields() {
   if (!$('#pool-budget-set')) return;
-  const kind = $('input[name="pool-budget-kind"]:checked')?.value || 'minutes';
+  const kind = pickedBudget();
   if (isCircle(dlg.kind)) {
     $('#pool-budget-min-field').hidden = kind !== 'minutes';
     $('#pool-budget-credits-field').hidden = kind !== 'credits';
@@ -861,10 +882,17 @@ function syncBudgetFields() {
   if (isDepot(dlg.kind)) {
     // The Business plan has minutes and prices CI-Plane does not know.
     const byContract = $('#pool-depot-plan')?.value === 'business';
-    for (const radio of $$('input[name="pool-budget-kind"]')) radio.disabled = byContract && radio.value !== 'minutes';
-    if (byContract) $('input[name="pool-budget-kind"][value="minutes"]').checked = true;
-    else if (!dlg.pool && !dlg.touched.has('budget')) $('input[name="pool-budget-kind"][value="free"]').checked = true;
-    const now = $('input[name="pool-budget-kind"]:checked').value;
+    const known = (k) => k === 'minutes' || k === 'none';
+    for (const radio of $$('input[name="pool-budget-kind"]')) radio.disabled = byContract && !known(radio.value);
+    // Back on another plan, the budget chosen before returns.
+    if (byContract && !known(kind)) {
+      dlg.budgetBefore = kind;
+      pickBudget('minutes');
+    } else if (!byContract && dlg.budgetBefore) {
+      pickBudget(dlg.budgetBefore);
+      dlg.budgetBefore = '';
+    }
+    const now = pickedBudget();
     $('#pool-budget-min-field').hidden = now !== 'minutes';
     $('#pool-budget-usd-field').hidden = now !== 'dollars';
     return;
@@ -876,7 +904,7 @@ function syncBudgetFields() {
   const enterprise = !!(org && kind === 'github' && $('#pool-enterprise').value.trim());
   $('#pool-budget-min-field').hidden = kind !== 'minutes';
   $('#pool-budget-usd-field').hidden = kind !== 'dollars';
-  $('#pool-billing-org').hidden = !(org && kind !== 'minutes');
+  $('#pool-billing-org').hidden = !(org && kind !== 'minutes' && kind !== 'none');
   $('#pool-enterprise-field').hidden = !(org && kind === 'github');
   $('#pool-token-field').hidden = !(user || enterprise);
   $('#pool-token-hint-user').hidden = enterprise;
@@ -963,7 +991,7 @@ function settingsHtml(v, simple) {
       'Shown in CI-Plane, on jobs that ran here.');
   return name + (simple ? '' : whereHtml(v)) +
     field('pool-tier', 'tier', 'Tier', `<select class="ds-input" id="pool-tier" data-field="tier" aria-describedby="pool-tier-hint">${tiers}</select>`,
-      '1 is used first; workers of the same tier go first.') +
+      '1 is used first; the workers and pools of a tier take turns.') +
     '<fieldset class="ds-fieldset"><legend class="ds-fieldset__legend">Use</legend>' +
       '<div class="ds-radios" role="radiogroup" aria-label="Use">' +
         `<label class="ds-radio"><input type="radio" name="pool-use" value="now"${wait ? '' : ' checked'}><span><strong>As soon as no worker or pool of a lower tier has room</strong>` +
@@ -1071,7 +1099,7 @@ function repoChanged() {
   $('#pool-name').placeholder = autoName(dlg.kind, r);
   syncCircleAccount();
   if (!dlg.touched.has('budget') && !isCircle(dlg.kind)) {
-    const radio = $(`input[name="pool-budget-kind"][value="${defaultsFor(dlg.kind, r).budgetKind}"]`);
+    const radio = $(`input[name="pool-budget-kind"][value="${budgetChoice(defaultsFor(dlg.kind, r))}"]`);
     if (radio) radio.checked = true;
   }
   syncBudgetFields();
@@ -1137,6 +1165,9 @@ function readPoolForm() {
     ...(token && !token.closest('[hidden]') ? { circleToken: token.value.trim() } : {}),
     ...(choice && choice.value !== 'new' ? { circleAccountId: Number(choice.value) || 0 } : {}),
   } : {};
+  // Only the amount of the chosen budget is sent: the others stay as they
+  // are, so that going back to one finds its amount again.
+  const budget = $('#pool-budget-set') ? pickedBudget() : 'minutes';
   return {
     name: $('#pool-name').value.trim(),
     kind: dlg.kind,
@@ -1148,10 +1179,10 @@ function readPoolForm() {
     max: num('#pool-max'),
     standard: $('#pool-standard').value.trim(),
     large: $('#pool-large').value.trim(),
-    budgetKind: dlg.kind === 'github' || circle || isDepot(dlg.kind) ? ($('input[name="pool-budget-kind"]:checked')?.value || 'minutes') : 'minutes',
-    budgetMin: num('#pool-budget'),
-    budgetCredits: $('#pool-budget-credits') ? num('#pool-budget-credits') : 0,
-    budgetUsd: $('#pool-budget-usd') ? num('#pool-budget-usd') : 0,
+    budgetKind: budget === 'none' ? 'minutes' : budget,
+    ...(budget === 'none' ? { budgetMin: 0 } : budget === 'minutes' ? { budgetMin: num('#pool-budget') } : {}),
+    ...(budget === 'credits' ? { budgetCredits: num('#pool-budget-credits') } : {}),
+    ...(budget === 'dollars' ? { budgetUsd: num('#pool-budget-usd') } : {}),
     enterprise: $('#pool-enterprise') && !$('#pool-enterprise-field').hidden ? $('#pool-enterprise').value.trim() : '',
     usageToken: $('#pool-token') && !$('#pool-token-field').hidden ? $('#pool-token').value.trim() : '',
   };
@@ -1169,7 +1200,7 @@ function readNewPool(repo) {
   for (const key of ['tier', 'afterSec', 'max', 'standard', 'large', 'runLimitMin']) {
     if (dlg.touched.has(key)) body[key] = all[key];
   }
-  if (dlg.touched.has('budget')) for (const key of BUDGET_FIELDS) body[key] = all[key];
+  if (dlg.touched.has('budget')) for (const key of BUDGET_FIELDS) if (key in all) body[key] = all[key];
   return body;
 }
 
@@ -1185,10 +1216,10 @@ export async function openPoolDialog(pool, opener) {
     }
   }
   if (pool) {
-    Object.assign(dlg, { pool, kind: pool.kind, values: valuesFrom(pool), accounts: accounts || [], touched: new Set() });
+    Object.assign(dlg, { pool, kind: pool.kind, values: valuesFrom(pool), accounts: accounts || [], touched: new Set(), budgetBefore: '' });
   } else {
     const kind = (NEW_KINDS.find(([k]) => kindAvailable(k)) || NEW_KINDS[0])[0];
-    Object.assign(dlg, { pool: null, kind, values: defaultsFor(kind, null), accounts: accounts || [], touched: new Set() });
+    Object.assign(dlg, { pool: null, kind, values: defaultsFor(kind, null), accounts: accounts || [], touched: new Set(), budgetBefore: '' });
   }
   renderDialog();
   DS.overlay.open($('#pool-dialog'), { opener });
@@ -1208,6 +1239,12 @@ async function submitPool(event) {
   if (depotToken && !depotToken.closest('[hidden]') && !depotToken.value.trim()) {
     setError(depotToken, $('#pool-depot-account') ? 'Enter the API token of the other organisation, or choose one that is connected.' : 'Enter an API token of your organisation on Depot.');
     depotToken.focus();
+    return;
+  }
+  if ($('#pool-budget-set') && pickedBudget() === 'minutes' && !(Number($('#pool-budget').value) > 0)) {
+    if ($('#pool-more')) $('#pool-more').open = true;
+    setError($('#pool-budget'), 'Enter the minutes per month, or choose No limit.');
+    $('#pool-budget').focus();
     return;
   }
   let body;
@@ -1627,7 +1664,7 @@ function poolsCardHtml(d) {
       action: anyAvailable(d) ? '<button class="ds-btn ds-btn--tonal" type="button" data-act="add-pool" aria-haspopup="dialog">Add the first pool</button>' : '' });
   }
   return '<div class="ds-card__row"><h2 class="ds-card__title" id="pools-title">Pools</h2></div>' +
-    '<p class="ds-muted">Each pool is used in its tier, after the workers of that tier; the Workers page shows the whole order.</p>' +
+    '<p class="ds-muted">Each pool is used in its tier, where workers and pools take turns; the Workers page shows the whole order.</p>' +
     `<ul class="ds-list ds-list--interactive" id="pools-list" aria-labelledby="pools-title">${poolsListHtml(d)}</ul>`;
 }
 

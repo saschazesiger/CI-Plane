@@ -897,6 +897,25 @@ func (t *Tx) runners(where string, args ...any) ([]model.Runner, error) {
 	return out, rows.Err()
 }
 
+// LastRunners returns when the last runner of each worker and pool was
+// created, by worker id.
+func (t *Tx) LastRunners() (map[int64]int64, error) {
+	rows, err := t.q.Query(`SELECT worker_id, MAX(created_at) FROM runners GROUP BY worker_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64]int64{}
+	for rows.Next() {
+		var id, at int64
+		if err := rows.Scan(&id, &at); err != nil {
+			return nil, err
+		}
+		out[id] = at
+	}
+	return out, rows.Err()
+}
+
 // ActiveRunners lists every runner that is not removed, oldest first.
 func (t *Tx) ActiveRunners() ([]model.Runner, error) {
 	return t.runners(`WHERE state != 'removed' ORDER BY created_at, id`)

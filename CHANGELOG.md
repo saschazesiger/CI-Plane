@@ -4,6 +4,13 @@ All notable changes to CI-Plane. Versions follow [Semantic Versioning](https://s
 
 ## Unreleased
 
+- **Pools on Depot**: runners in sandboxes of [Depot](docs/pools.md#-depot), started with an API token alone: no
+  repository, no GitHub App and no tunnel needed.
+- **A tier is shared evenly.** Inside a tier, workers and pools with room take turns. Before, the workers went first, the
+  least busy one at a time, and then the first pool until it was full. To keep a pool for overflow, give it a higher
+  tier than your workers.
+- **No limit is a choice of its own** in the budget of a pool, instead of an empty field for minutes, and a pool on
+  Depot shows its cost and the minutes of the plan whatever its budget is.
 - **Automatic updates** with Compose and systemd: `deploy/auto-update` pulls the newest image every night, recreates
   CI-Plane only when it changed, and goes back to the image before when the new one does not become healthy. See
   [Configuration](docs/configuration.md#automatic-updates).
@@ -30,7 +37,7 @@ All notable changes to CI-Plane. Versions follow [Semantic Versioning](https://s
   (`size-s`, `size-m`, ...) keep working: an upgrade turns the default size and smaller ones into standard and the
   bigger ones into large.
 - **Jobs are placed by the measured CPU load** of the workers instead of by reserved CPUs. A worker that is busy,
-  with jobs or with anything else that runs on it, gets no new jobs; inside a tier the least busy worker wins.
+  with jobs or with anything else that runs on it, gets no new jobs.
 - **No CPU limits.** The CPUs of a size are now what must be free on a worker for a job to start. A running job may
   use every CPU nothing else wants. Memory is reserved and limited as before.
 - **CPU priority per worker** (*normal*, *low*, *background*), so that servers which do other work can be workers:
