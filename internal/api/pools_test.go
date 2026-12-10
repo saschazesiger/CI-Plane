@@ -77,7 +77,7 @@ func TestPools(t *testing.T) {
 
 	// What the page starts with: presets, the workflow, the repositories.
 	list := r.expect(r.local_("GET", "/api/pools", nil), 200)
-	if presets, _ := list.body["presets"].([]any); len(presets) != 4 || list.body["workflow"] == "" || len(list.body["repos"].([]any)) != 2 {
+	if presets, _ := list.body["presets"].([]any); len(presets) != 5 || list.body["workflow"] == "" || len(list.body["repos"].([]any)) != 2 {
 		t.Fatalf("list: %s", list.raw)
 	}
 

@@ -42,6 +42,9 @@ var poolPresets = []poolPreset{
 	{Kind: model.PoolCircleCI, Label: "CircleCI", Name: "CircleCI", Standard: "medium", Large: "large",
 		Hint: "Runs the runners on machines of CircleCI's machine executor, by resource class, through a pipeline of a CircleCI project. Uses the credits of the project's organisation.",
 		Docs: "https://circleci.com/docs/reference/configuration-reference/#machine-executor-linux"},
+	{Kind: model.PoolDepot, Label: "Depot", Name: "Depot", Standard: "2x8", Large: "4x16",
+		Hint: "Runs the runners in sandboxes of Depot, machines of their own that start within seconds. Needs an API token of an organisation on Depot and no repository. Uses the sandbox minutes of its plan.",
+		Docs: "https://depot.dev/docs/ci/overview#depot-ci-sandboxes"},
 }
 
 // circleRunLimits are the longest jobs of CircleCI's plans, in minutes.
@@ -81,6 +84,9 @@ type poolView struct {
 	// CircleAccount is the login of the account of CircleCI a pool on
 	// CircleCI uses.
 	CircleAccount string `json:"circleAccount"`
+	// DepotAccount is the name of the organisation on Depot a pool on Depot
+	// uses; "" if it is not connected.
+	DepotAccount string `json:"depotAccount"`
 }
 
 func poolName(tx *store.Tx, workerID int64) string {
@@ -138,6 +144,17 @@ func (s *Server) poolViews(tx *store.Tx, now int64) ([]poolView, error) {
 			a, ok := CircleAccountFor(list, p.CircleCI.AccountID, circleProject(p))
 			v.HasCircleToken = s.hasCircleToken(tx, p.ID) || ok
 			v.CircleAccount = a.Login
+		}
+		if p.IsDepot() {
+			list, err := s.depotAccounts(tx)
+			if err != nil {
+				return nil, err
+			}
+			if a, ok := depotAccountByID(list, p.Depot.AccountID); ok {
+				if v.DepotAccount = a.Name; a.Name == "" {
+					v.DepotAccount = a.OrgID
+				}
+			}
 		}
 		if v.Usage.Machines == nil {
 			v.Usage.Machines = []model.MachineUsage{}
@@ -225,16 +242,20 @@ func (s *Server) listPools(w http.ResponseWriter, r *http.Request) {
 		CircleCIConfig string          `json:"circleciConfig"`
 		CircleAccounts []CircleAccount `json:"circleciAccounts"`
 		RunLimits      []int           `json:"circleciRunLimits"`
-		PublicURL      string          `json:"publicUrl"` // empty: runs could not reach CI-Plane
-		Presets        []poolPreset    `json:"presets"`
-		Repos          []relayRepoView `json:"repos"` // repositories pools can use
-		Pools          []poolView      `json:"pools"`
+		// Depot says whether pools on Depot can run here.
+		Depot         bool            `json:"depot"`
+		DepotAccounts []DepotAccount  `json:"depotAccounts"`
+		PublicURL     string          `json:"publicUrl"` // empty: runs could not reach CI-Plane
+		Presets       []poolPreset    `json:"presets"`
+		Repos         []relayRepoView `json:"repos"` // repositories pools can use
+		Pools         []poolView      `json:"pools"`
 	}
 	resp.Available = s.d.Relay != nil
 	if s.d.Relay != nil {
 		resp.Workflow = s.d.Relay.Workflow()
 	}
 	resp.CircleCI, resp.RunLimits = s.d.CircleCI != nil, circleRunLimits
+	resp.Depot = s.d.Depot != nil
 	if s.d.CircleCI != nil {
 		resp.CircleCIConfig = s.d.CircleCI.Config()
 	}
@@ -248,6 +269,9 @@ func (s *Server) listPools(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if resp.CircleAccounts, err = s.circleAccounts(tx); err != nil {
+			return err
+		}
+		if resp.DepotAccounts, err = s.depotAccounts(tx); err != nil {
 			return err
 		}
 		for i, o := range resp.Repos {
@@ -300,6 +324,11 @@ type poolReq struct {
 	// CircleAccountID is the account of CircleCI the pool uses; 0: the one
 	// that sees the organisation of its project.
 	CircleAccountID *int64 `json:"circleAccountId"`
+	// For a pool on Depot: the organisation there, its plan, and, if not
+	// empty, the API token of another organisation, or a new one of it.
+	DepotAccountID *int64  `json:"depotAccountId"`
+	DepotPlan      *string `json:"depotPlan"`
+	DepotToken     *string `json:"depotToken"`
 }
 
 func (q poolReq) apply(p *model.Pool) {
@@ -344,6 +373,15 @@ func (q poolReq) apply(p *model.Pool) {
 	p.CircleCI.DefinitionID = strings.ToLower(p.CircleCI.DefinitionID)
 	if !p.IsCircleCI() {
 		p.CircleCI, p.RunLimitMin = model.CircleCIPool{}, 0
+	}
+	if q.DepotAccountID != nil {
+		p.Depot.AccountID = *q.DepotAccountID
+	}
+	str(&p.Depot.Plan, q.DepotPlan)
+	if p.IsDepot() {
+		p.AccountID, p.Repo = 0, "" // its runners start from no repository
+	} else {
+		p.Depot = model.DepotPool{}
 	}
 }
 
@@ -402,6 +440,10 @@ func checkPool(tx *store.Tx, p model.Pool) (map[string]string, error) {
 		errs["kind"] = "Choose who runs the machines."
 	}
 	switch {
+	case p.IsDepot():
+		if err := checkDepotPool(tx, p, errs); err != nil {
+			return nil, err
+		}
 	case p.IsCircleCI():
 		c := p.CircleCI
 		if p.Repo != "" || c.Project == "" {
@@ -453,6 +495,7 @@ func checkPool(tx *store.Tx, p model.Pool) (map[string]string, error) {
 		return size || l == "self-hosted" || l == strings.ToLower(set.BaseLabel)
 	}
 	switch {
+	case p.IsDepot():
 	case p.IsCircleCI():
 		// Resource classes of CircleCI; that one is called like a size of
 		// CI-Plane's own runners does not matter there.
@@ -468,7 +511,7 @@ func checkPool(tx *store.Tx, p model.Pool) (map[string]string, error) {
 		errs["standard"] = "This is a label of CI-Plane's own runners. Enter the label of a machine of the provider, like ubuntu-latest."
 	}
 	switch {
-	case p.IsCircleCI():
+	case !p.IsRelay():
 	case p.Large != "" && !machineRe.MatchString(p.Large):
 		errs["large"] = "Enter the runs-on label of the machine, or leave it empty if large jobs should not go here."
 	case p.Large != "" && own(p.Large):
@@ -492,7 +535,7 @@ func checkPool(tx *store.Tx, p model.Pool) (map[string]string, error) {
 	switch {
 	case !model.ValidBudgetKind(p.Budget()):
 		errs["budgetKind"] = "Choose what limits the pool each month."
-	case !p.UsesBilling():
+	case !p.UsesBilling(), p.IsDepot():
 	case p.IsCircleCI() && p.Budget() != model.BudgetCredits:
 		errs["budgetKind"] = "A pool on CircleCI is limited by runner minutes or by CircleCI's credits."
 	case p.IsCircleCI():
@@ -515,7 +558,7 @@ func checkPool(tx *store.Tx, p model.Pool) (map[string]string, error) {
 	// GitHub bills by repository: a pool whose budget rests on it needs a
 	// relay repository of its own, or it would count another pool's minutes.
 	for _, o := range pools {
-		if o.ID == p.ID || p.Repo == "" || p.IsCircleCI() || o.IsCircleCI() || !strings.EqualFold(o.Repo, p.Repo) || errs["budgetKind"] != "" {
+		if o.ID == p.ID || p.Repo == "" || !p.IsRelay() || !o.IsRelay() || !strings.EqualFold(o.Repo, p.Repo) || errs["budgetKind"] != "" {
 			continue
 		}
 		switch {
@@ -618,8 +661,8 @@ const minTokenLen, maxTokenLen = 20, 400
 // enterprise; "" if nothing is.
 func (s *Server) checkUsageToken(tx *store.Tx, p model.Pool, token string) string {
 	a, known := poolAccount(tx, p.AccountID)
-	if !known || !needsToken(a, p) || p.IsCircleCI() {
-		return "" // the app reads the billing of an organisation; CircleCI counts its own
+	if !known || !needsToken(a, p) || !p.IsRelay() {
+		return "" // the app reads the billing of an organisation; CircleCI and Depot count their own
 	}
 	owner, _, _ := strings.Cut(p.Repo, "/")
 	switch {
@@ -809,7 +852,7 @@ func upperFirst(s string) string {
 func (s *Server) storePool(w http.ResponseWriter, r *http.Request, id int64, req poolReq) {
 	var errs map[string]string
 	var p model.Pool
-	circle := s.lookupCircle(r.Context(), id, req)
+	circle, depot := s.lookupCircle(r.Context(), id, req), s.lookupDepot(r.Context(), id, req)
 	err := s.d.Store.Tx(func(tx *store.Tx) error {
 		var err error
 		if id == 0 {
@@ -837,10 +880,24 @@ func (s *Server) storePool(w http.ResponseWriter, r *http.Request, id int64, req
 				return err
 			}
 		}
+		if depot.token != "" && depot.err == "" {
+			// A token entered in a pool is an organisation on Depot, which
+			// other pools may use too. Undone if the pool is not saved.
+			if p.Depot.AccountID, err = s.saveDepotAccount(tx, depot.token, depot.org); err != nil {
+				return err
+			}
+		}
 		if errs, err = checkPool(tx, p); err != nil {
 			return err
 		}
-		if id != 0 && (p.Kind != before.Kind || p.CircleCI.Project != before.CircleCI.Project ||
+		switch {
+		case !p.IsDepot():
+		case s.d.Depot == nil:
+			errs["kind"] = "Pools on Depot are not available in this mode."
+		case depot.err != "":
+			errs["depotToken"] = depot.err
+		}
+		if id != 0 && (p.Kind != before.Kind || p.Depot.AccountID != before.Depot.AccountID || p.CircleCI.Project != before.CircleCI.Project ||
 			p.CircleCI.DefinitionID != before.CircleCI.DefinitionID || p.CircleCI.Branch != before.CircleCI.Branch) {
 			// Its runners were started there and are removed from there.
 			runners, err := tx.ActiveRunners()
@@ -855,6 +912,9 @@ func (s *Server) storePool(w http.ResponseWriter, r *http.Request, id int64, req
 			}
 			if active > 0 {
 				field := "project"
+				if p.IsDepot() {
+					field = "depotAccountId"
+				}
 				if p.Kind != before.Kind {
 					field = "kind"
 				}
@@ -897,7 +957,7 @@ func (s *Server) storePool(w http.ResponseWriter, r *http.Request, id int64, req
 		if len(errs) > 0 {
 			return errPoolFields
 		}
-		if a, ok := poolAccount(tx, p.AccountID); !ok || !needsToken(a, p) || p.IsCircleCI() {
+		if a, ok := poolAccount(tx, p.AccountID); !ok || !needsToken(a, p) || !p.IsRelay() {
 			token = ""
 		}
 		if p.Budget() != model.BudgetGitHub {
@@ -908,7 +968,7 @@ func (s *Server) storePool(w http.ResponseWriter, r *http.Request, id int64, req
 				return err
 			}
 		}
-		if token != "" || p.AccountID != before.AccountID || p.Repo != before.Repo || p.Budget() != before.Budget() || p.Enterprise != before.Enterprise {
+		if token != "" || p.AccountID != before.AccountID || p.Repo != before.Repo || p.Budget() != before.Budget() || p.Enterprise != before.Enterprise || p.Kind != before.Kind || p.Depot != before.Depot {
 			// What was read belongs to another repository, account or kind
 			// of budget: the engine reads it again at once.
 			p.Usage = model.PoolUsage{}
@@ -1033,20 +1093,23 @@ func (s *Server) checkPool(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	if (p.IsCircleCI() && s.d.CircleCI == nil) || (!p.IsCircleCI() && s.d.Relay == nil) {
+	if (p.IsCircleCI() && s.d.CircleCI == nil) || (p.IsDepot() && s.d.Depot == nil) || (p.IsRelay() && s.d.Relay == nil) {
 		writeError(w, http.StatusServiceUnavailable, "Pools of other providers are not available in this mode.")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	var c RelayCheck
-	if p.IsCircleCI() {
+	switch {
+	case p.IsCircleCI():
 		c = s.d.CircleCI.Check(ctx, p)
-	} else {
+	case p.IsDepot():
+		c = s.d.Depot.Check(ctx, p)
+	default:
 		c = s.d.Relay.Check(ctx, p.AccountID, p.Repo)
 	}
 	if p.UsesBilling() && p.Usage.Error != "" {
-		c.Problems = append(c.Problems, "CI-Plane cannot read the usage of "+p.Name+" from GitHub, on which its budget rests: "+p.Usage.Error)
+		c.Problems = append(c.Problems, "CI-Plane cannot read the usage of "+p.Name+" from "+p.Counter()+", on which its budget rests: "+p.Usage.Error)
 	}
 	if c.Problems == nil {
 		c.Problems = []string{}

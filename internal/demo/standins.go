@@ -402,6 +402,31 @@ func (c *CircleCI) Setup(ctx context.Context, repo, token string) (model.CircleC
 	return c.Lookup(ctx, model.CircleCIPool{Project: "gh/" + repo}, token)
 }
 
+// Depot stands in for Depot: the simulated world runs the runners of pools
+// on Depot too, and every token is that of the visitor's organisation.
+type Depot struct{}
+
+// Check implements api.Depot.
+func (*Depot) Check(context.Context, model.Pool) api.RelayCheck {
+	return api.RelayCheck{Problems: []string{}}
+}
+
+// Org implements api.Depot.
+func (*Depot) Org(context.Context, string) (api.DepotAccount, error) {
+	return api.DepotAccount{OrgID: "demo", Name: "Mia Dev"}, nil
+}
+
+// depotBilling is what Depot counts in the simulated world: some minutes of
+// the visitor's other sandboxes, and the plan of the pool.
+type depotBilling struct{ *sim.World }
+
+func (b depotBilling) PoolUsage(ctx context.Context, p model.Pool, year int, month time.Month) (model.PoolUsage, error) {
+	u, err := b.World.PoolUsage(ctx, p, year, month)
+	u.Plan, u.IncludedMin, u.IncludedUsedMin = p.Depot.Plan, model.DepotIncluded(p.Depot.Plan), 684
+	u.PeriodEnd = time.Date(year, month+1, 1, 0, 0, 0, 0, time.UTC).UnixMilli()
+	return u, err
+}
+
 // poolHosts runs the runners of pools in the simulated world. A pool the
 // visitor adds is there at once: nothing has to be reached.
 type poolHosts struct{ *sim.World }

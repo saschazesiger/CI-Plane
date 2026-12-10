@@ -43,6 +43,7 @@ type Demo struct {
 	Cloudflare *cloudflare.Demo // the tunnel, as the Z-Dash server shows it
 	Relay      *Relay
 	CircleCI   *CircleCI
+	Depot      *Depot
 	Pages      http.Handler // the stand-in GitHub pages, mounted under /demo/
 
 	opts  Options
@@ -77,10 +78,13 @@ func New(opts Options) (*Demo, error) {
 	// The runners of pools are simulated like those of workers.
 	d.Engine.Relay = poolHosts{d.World}
 	d.Engine.CircleCI = poolHosts{d.World}
+	d.Engine.Depot = poolHosts{d.World}
 	d.Engine.Billing = d.World
 	d.Engine.CircleCIBilling = d.World
+	d.Engine.DepotBilling = depotBilling{d.World}
 	d.Relay = &Relay{}
 	d.CircleCI = &CircleCI{}
+	d.Depot = &Depot{}
 	d.Workers = &Workers{d: d}
 	d.GitHub = &GitHub{d: d, states: map[string]manifestState{}, installed: map[int64]bool{}, webhooks: map[int64]int64{}}
 	d.Cloudflare = cloudflare.NewDemo("CI-Plane", []string{"/webhook"})

@@ -118,6 +118,7 @@ func run(logger *log.Logger) error {
 		svc     Services
 		relay   api.Relay
 		circle  api.CircleCI
+		depot   api.Depot
 		runners []func(context.Context) // what runs until shutdown
 		extra   http.Handler
 		webhook http.Handler
@@ -146,7 +147,7 @@ func run(logger *log.Logger) error {
 		defer d.Close()
 		st, eng = d.Store, d.Engine
 		svc = Services{Workers: d.Workers, GitHub: d.GitHub}
-		relay, circle = d.Relay, d.CircleCI
+		relay, circle, depot = d.Relay, d.CircleCI, d.Depot
 		runners = append(runners, d.Run)
 		extra = d.Pages
 		tunnel = d.Cloudflare
@@ -195,6 +196,7 @@ func run(logger *log.Logger) error {
 		eng.Relay, relay = svc.Relay, svc.Relay
 		eng.CircleCI, circle = svc.CircleCI, svc.CircleCI
 		eng.CircleCIBilling = svc.CircleCI
+		eng.Depot, eng.DepotBilling, depot = svc.Depot, svc.Depot, svc.Depot
 		eng.Billing = svc.Billing
 		webhook = svc.Webhook(eng.HandleJob)
 		runners = append(runners, eng.Run)
@@ -228,7 +230,7 @@ func run(logger *log.Logger) error {
 		return err
 	}
 	srv := api.New(api.Deps{
-		App: app, Store: st, Engine: eng, Workers: svc.Workers, GitHub: svc.GitHub, Relay: relay, CircleCI: circle, Box: box,
+		App: app, Store: st, Engine: eng, Workers: svc.Workers, GitHub: svc.GitHub, Relay: relay, CircleCI: circle, Depot: depot, Box: box,
 		Version: version, Demo: cfg.demo && !cfg.demoFresh, Extra: extra, Logf: logger.Printf,
 	})
 	defer srv.Close()

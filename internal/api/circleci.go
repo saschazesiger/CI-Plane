@@ -176,6 +176,8 @@ func poolDefaults(tx *store.Tx, p *model.Pool, q poolReq) error {
 		switch {
 		case p.IsCircleCI():
 			p.BudgetKind, p.BudgetCredits = model.BudgetCredits, 30000
+		case p.IsDepot() && p.Depot.Plan != model.DepotBusiness:
+			p.BudgetKind = model.BudgetFree
 		case p.Kind == model.PoolGitHub && known && a.IsOrg():
 			// The minutes of the plan only: never a bill nobody wanted.
 			p.BudgetKind = model.BudgetFree
@@ -183,6 +185,17 @@ func poolDefaults(tx *store.Tx, p *model.Pool, q poolReq) error {
 	}
 	if p.IsCircleCI() && q.RunLimitMin == nil && p.RunLimitMin == 0 {
 		p.RunLimitMin = 60 // CircleCI's Free plan
+	}
+	if p.IsDepot() && q.DepotPlan == nil && p.Depot.Plan == "" {
+		p.Depot.Plan = model.DepotDeveloper // the one with the fewest minutes
+	}
+	if p.IsDepot() && q.DepotAccountID == nil && p.Depot.AccountID == 0 {
+		// The only organisation there is.
+		if list, err := DepotAccounts(tx); err != nil {
+			return err
+		} else if len(list) == 1 {
+			p.Depot.AccountID = list[0].ID
+		}
 	}
 	if q.Name != nil && strings.TrimSpace(*q.Name) != "" {
 		return nil

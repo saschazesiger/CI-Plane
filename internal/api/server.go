@@ -32,8 +32,10 @@ type Deps struct {
 	Relay   Relay // runs the runners of the pools; may be nil
 	// CircleCI runs the runners of the pools on CircleCI; may be nil.
 	CircleCI CircleCI
-	Box      *secret.Box // the tokens that read the billing of personal accounts; may be nil
-	Version  string
+	// Depot runs the runners of the pools on Depot; may be nil.
+	Depot   Depot
+	Box     *secret.Box // the tokens that read the billing of personal accounts; may be nil
+	Version string
 
 	// Demo marks the demo: the setup assistant counts the password as done.
 	Demo bool
@@ -179,6 +181,8 @@ func (s *Server) routes() {
 	app.HandleFunc("POST /api/pools/{id}/resume", s.resumePool)
 	app.HandleFunc("POST /api/circleci-accounts", s.addCircleAccount)
 	app.HandleFunc("DELETE /api/circleci-accounts/{id}", s.removeCircleAccount)
+	app.HandleFunc("POST /api/depot-accounts", s.addDepotAccount)
+	app.HandleFunc("DELETE /api/depot-accounts/{id}", s.removeDepotAccount)
 	app.HandleFunc("GET /api/jobs", s.listJobs)
 	app.HandleFunc("GET /api/jobs/{id}", s.getJob)
 

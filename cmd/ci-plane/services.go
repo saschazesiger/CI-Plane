@@ -6,6 +6,7 @@ import (
 
 	"github.com/saschazesiger/CI-Plane/internal/api"
 	"github.com/saschazesiger/CI-Plane/internal/circleci"
+	"github.com/saschazesiger/CI-Plane/internal/depot"
 	"github.com/saschazesiger/CI-Plane/internal/engine"
 	"github.com/saschazesiger/CI-Plane/internal/github"
 	"github.com/saschazesiger/CI-Plane/internal/node"
@@ -23,7 +24,9 @@ type Services struct {
 	Relay   *github.Relay // the failover to GitHub-hosted runners
 	// CircleCI runs the runners of the pools on CircleCI.
 	CircleCI *circleci.Service
-	Billing  engine.Billing // what GitHub bills for the pools
+	// Depot runs the runners of the pools on Depot.
+	Depot   *depot.Service
+	Billing engine.Billing // what GitHub bills for the pools
 	// Webhook builds the handler for GitHub's webhooks on the tunnel listener.
 	Webhook func(onJob func(engine.JobEvent) error) http.Handler
 	Run     []func(ctx context.Context) // background loops, run until shutdown
@@ -44,8 +47,12 @@ func buildServices(st *store.Store, box *secret.Box, publicURL func() string, lo
 	// So are pipelines on CircleCI, and their runners start the same way.
 	circle := circleci.New(st, box, publicURL, logf)
 	circle.Script = node.HostedStartScript
+	// Sandboxes of Depot never ask CI-Plane for anything: it starts the
+	// runner in them.
+	sandboxes := depot.New(st, box, logf)
+	sandboxes.Script = node.HostedStartScript
 	return Services{
-		Forge: gh, Fleet: nodes, Workers: nodes, GitHub: gh, Relay: relay, CircleCI: circle, Billing: gh,
+		Forge: gh, Fleet: nodes, Workers: nodes, GitHub: gh, Relay: relay, CircleCI: circle, Depot: sandboxes, Billing: gh,
 		Webhook: gh.WebhookHandler,
 		Run:     []func(context.Context){nodes.Run, gh.Run},
 	}, nil
