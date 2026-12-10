@@ -980,7 +980,7 @@ function settingsHtml(v, simple) {
         'Your plan with the provider may have a lower limit.') +
       (ownBudget ? '' : budgetFieldsHtml(v)) +
       field('pool-standard', 'standard', `${machine} for standard jobs`, `<input class="ds-input" id="pool-standard" data-field="standard" autocomplete="off" spellcheck="false" value="${esc(v.standard)}" aria-describedby="pool-standard-hint">`,
-        (circle ? 'A resource class of CircleCI\'s machine executor, like large (4 vCPU, 15 GB).' : depot ? 'CPUs x GB of memory, like <code>2x8</code>, <code>4x16</code> or <code>4x16-arm</code>.' : 'The runs-on label of the machine, like ubuntu-latest.') + (simple ? docs : '')) +
+        (circle ? 'A resource class of CircleCI\'s machine executor, like large (4 vCPU, 15 GB).' : depot ? 'CPUs x GB of memory, like <code>2x8</code> or <code>4x16</code>.' : 'The runs-on label of the machine, like ubuntu-latest.') + (simple ? docs : '')) +
       field('pool-large', 'large', `${machine} for large jobs (optional)`, `<input class="ds-input" id="pool-large" data-field="large" autocomplete="off" spellcheck="false" value="${esc(v.large)}" aria-describedby="pool-large-hint">`,
         circle ? 'Like xlarge (8 vCPU, 32 GB). Leave it empty, and jobs with the label large never go to this pool.' : 'Leave it empty, and jobs with the label large never go to this pool.') +
       (simple && circle ? planFieldHtml(v) : '') +

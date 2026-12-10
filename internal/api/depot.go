@@ -268,7 +268,7 @@ func checkDepotPool(tx *store.Tx, p model.Pool, errs map[string]string) error {
 	if !model.ValidDepotPlan(p.Depot.Plan) {
 		errs["depotPlan"] = "Choose the plan of the organisation on Depot: it decides how many sandbox minutes are included."
 	}
-	const sizes = "Enter a size of Depot's sandboxes as CPUs x GB of memory, like 2x8, 4x16 or 4x16-arm: an even number of 2 to 64 CPUs, with up to 4 GB for each"
+	const sizes = "Enter a size of Depot's sandboxes as CPUs x GB of memory, like 2x8 or 4x16: an even number of 2 to 64 CPUs, with up to 4 GB for each"
 	if _, ok := model.ParseDepotMachine(p.Standard); !ok {
 		errs["standard"] = sizes + "."
 	}

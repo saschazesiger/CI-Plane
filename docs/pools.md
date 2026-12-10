@@ -234,7 +234,7 @@ sequenceDiagram
   participant D as Depot (sandbox)
   M->>G: register a just-in-time runner (as always)
   M->>D: create a sandbox under the runner's name
-  M->>D: write the runner's configuration into it, run the start script
+  M->>D: run the start script in it, with the runner's configuration
   D->>D: start the job's Docker daemon and the runner container
   D->>G: the runner connects and takes the job
   G->>M: workflow_job in_progress, completed
@@ -248,7 +248,9 @@ address: it goes on while the Cloudflare tunnel is down.
 **Set it up**
 
 1. **Create an API token** of your organisation on Depot: [its settings](https://depot.dev/orgs/_/settings), **API
-   Tokens**. It must be one of the organisation; the token of a project (`depot_project_…`) may only build images.
+   Tokens**. It must be one of the organisation; the token of a project (`depot_project_…`) may only build images. Depot names the
+   organisation of a token only by its projects, so there must be one (a new organisation has one called *default*).
+   CI-Plane shows the organisation by its id, as it stands in the addresses of its pages on Depot.
 2. **Add a pool** on the **Pools** page: choose Depot, enter the token, and choose your plan on Depot, which Depot
    does not tell CI-Plane. The token becomes an **organisation on Depot**, kept encrypted and listed on the Pools page.
    More pools can use it, for example one for larger sandboxes; an organisation that pools use cannot be removed.
@@ -263,7 +265,7 @@ address: it goes on while the Cloudflare tunnel is down.
 |---|---|---|
 | Organisation on Depot | the first one connected | Whose plan pays for the sandboxes. |
 | Depot plan | Developer | Developer (2,000 sandbox minutes a month), Startup (20,000) or Business (by contract). |
-| Sandbox size for standard and large jobs | `2x8`, `4x16` | CPUs x GB of memory: an even number of 2 to 64 CPUs with 4 GB or more, up to 4 GB for each CPU. With `-arm` at the end, like `4x16-arm`, a sandbox on ARM, for an image of ARM. |
+| Sandbox size for standard and large jobs | `2x8`, `4x16` | CPUs x GB of memory: an even number of 2 to 64 CPUs with 4 GB or more, up to 4 GB for each CPU. With `-arm` at the end, like `4x16-arm`, a sandbox on ARM: only with a runner image of your own for ARM, as the one CI-Plane uses is for x86_64. |
 
 **What to know**
 
@@ -278,12 +280,13 @@ address: it goes on while the Cloudflare tunnel is down.
   Until its runner is about to start, it lives 15 minutes at most, so that one CI-Plane lost sight of does not cost
   a day.
 - **A sandbox never outlives its runner for long.** CI-Plane ends it when the job is over. While CI-Plane is away, it
-  ends by itself: after the runner has exited, and when no job came within 20 minutes.
+  ends by itself: after the runner has exited, and when no job came within 20 minutes. Depot's API calls such a
+  sandbox failed, whatever the runner did; CI-Plane reads in its logs how the runner ended.
 - **Not in the job:** the sandbox joins neither the tailnet of the organisation nor gets its token for Depot Cache,
   as a job finds neither on a worker.
-- **Security.** The runner's configuration goes into the sandbox as a file only its user and root can read, and the
-  script deletes it before the job starts; Depot's pages show the sandbox under the runner's name, with its script, but
-  not the configuration. The API token is kept encrypted and sent to Depot's API only.
+- **Security.** The runner's configuration is given to the script in the sandbox as a variable, which neither the job
+  nor the logs of the sandbox show. Depot keeps those logs (what the script and the runner say, not the job's log). The
+  API token is kept encrypted and sent to Depot's API only.
 
 ## 🪜 Tiers
 

@@ -1,8 +1,8 @@
 // Package depot runs runners of CI-Plane in sandboxes of Depot: the pools of
 // kind model.PoolDepot. A sandbox is a machine of its own (a microVM) that
 // Depot's API hands out. Starting a runner creates one under the runner's
-// name, writes the runner's configuration into it, and runs the script that
-// starts its containers, the same as on a worker. GitHub then gives the job
+// name and runs the script in it that starts the runner's containers, the
+// same as on a worker. GitHub then gives the job
 // to the runner like to any runner with the job's labels: the job does not
 // see where it runs. Nothing on Depot ever calls CI-Plane, so these pools
 // need neither a repository nor a public address.
@@ -39,8 +39,12 @@ var (
 )
 
 const (
-	configPath = "/tmp/ci-plane-config"
+	// resultPath is where the script of a runner says that it runs, and then
+	// the exit code of the runner.
 	resultPath = "/tmp/ci-plane-exit"
+	resultRuns = "running"
+	// configEnv is the variable with the runner's configuration.
+	configEnv = "CI_PLANE_JITCONFIG"
 	// idleMinutes is how long a runner waits for a job before it stops by
 	// itself, so that it costs nothing while CI-Plane cannot remove it.
 	idleMinutes = 20
@@ -99,6 +103,7 @@ type pending struct {
 	At        int64  `json:"at"` // when the sandbox was created, Unix ms
 	AccountID int64  `json:"accountId"`
 	SandboxID string `json:"sandboxId"` // empty until Depot said it
+	Command   string `json:"command"`   // the runner's script, as Depot names it
 	// Launching is stored just before the runner's script is started, and
 	// Started once Depot has said that it runs.
 	Launching bool `json:"launching"`
@@ -236,11 +241,6 @@ func (s *Service) start(ctx context.Context, token string, pool model.Pool, m mo
 	if err := s.booted(ctx, token, out.Sandbox); err != nil {
 		return err
 	}
-	// As a file that only its user and root can read, never as an argument
-	// or a variable: those show in the sandbox's page on Depot.
-	if err := s.writeFile(ctx, token, p.SandboxID, configPath, []byte(spec.JITConfig)); err != nil {
-		return fmt.Errorf("the runner's configuration could not be written into the sandbox: %w", err)
-	}
 	// From here on the sandbox may run a job: it lives as long as a job may
 	// take, and the intent says that the runner may be there although the
 	// answer is lost.
@@ -251,7 +251,11 @@ func (s *Service) start(ctx context.Context, token string, pool model.Pool, m mo
 	if err := s.savePending(spec.Name, p); err != nil {
 		return err
 	}
-	if err := s.run(ctx, token, p.SandboxID, "/bin/sh", "-c", runScript, "ci-plane", spec.Name, s.Script(spec), strconv.Itoa(idleMinutes)); err != nil {
+	// The configuration as a variable: it would show in the process list as
+	// an argument, and in the logs of the sandbox on Depot as a file.
+	var err error
+	if p.Command, err = s.run(ctx, token, p.SandboxID, map[string]string{configEnv: spec.JITConfig},
+		"/bin/sh", "-c", runScript, "ci-plane", spec.Name, s.Script(spec), strconv.Itoa(idleMinutes)); err != nil {
 		return fmt.Errorf("the runner could not be started in the sandbox: %w", err)
 	}
 	p.Started = true
@@ -402,15 +406,12 @@ func (s *Service) List(ctx context.Context, _ model.Worker) ([]engine.Container,
 			b, ok := have[e.p.SandboxID]
 			switch {
 			case err != nil:
-			case !ok && s.now().Sub(time.UnixMilli(e.p.At)) < recent:
-			case !ok:
-				c.Running, c.ExitCode = false, 1
+			case !ok || b.ended():
+				c.Running, c.ExitCode, c.Why = s.gone(ctx, token, e.name, e.p)
 			case b.Status == statusRunning:
-				c.Running, c.ExitCode = s.state(ctx, token, b.ID, e.p.Started)
-			case b.ended():
-				c.Running = false
-				if b.Status != statusFinished || b.ExitCode != 0 {
-					c.ExitCode = 1
+				if c.Running, c.ExitCode = s.state(ctx, token, b.ID, e.p.Started); !c.Running && c.ExitCode != 0 {
+					lines, _ := s.output(ctx, token, b.ID, e.p.Command)
+					c.Why, _, _ = verdict(e.name, lines)
 				}
 			}
 			out = append(out, c)
@@ -420,28 +421,81 @@ func (s *Service) List(ctx context.Context, _ model.Worker) ([]engine.Container,
 }
 
 // state is whether the runner in a sandbox that runs still runs, and if
-// not, how it ended: its script leaves the exit code in a file before the
-// sandbox ends. started is false if CI-Plane went away before Depot said
-// that the script runs: it does not if the configuration is still there, as
-// the script takes it away first.
+// not, how it ended: its script says both in a file. started is false if
+// CI-Plane went away before Depot said that the script runs: it does not if
+// the file is not there, as the script writes it first.
 func (s *Service) state(ctx context.Context, token, id string, started bool) (running bool, exit int) {
-	if !started {
-		if _, there, err := s.readFile(ctx, token, id, configPath); err == nil && there {
-			return false, 1
-		}
-	}
 	b, ok, err := s.readFile(ctx, token, id, resultPath)
 	if err != nil {
 		s.logf("depot: read the result in sandbox %s: %v", id, err)
-	}
-	if err != nil || !ok {
 		return true, 0
 	}
-	code, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if !ok {
+		if started {
+			return true, 0
+		}
+		return false, 1
+	}
+	text := strings.TrimSpace(string(b))
+	if text == resultRuns {
+		return true, 0
+	}
+	code, err := strconv.Atoi(text)
 	if err != nil {
 		code = 1
 	}
 	return false, code
+}
+
+// gone is how a runner ended whose sandbox Depot does not list, as it does
+// not list one that has ended. A sandbox ends by itself after its runner,
+// and counts as failed then, however the runner ended: the last line of the
+// script says it. Without one, the sandbox ended under the runner.
+func (s *Service) gone(ctx context.Context, token, name string, p pending) (running bool, exit int, why string) {
+	var out struct {
+		Sandbox sandbox `json:"sandbox"`
+	}
+	err := s.call(ctx, token, sandboxes+"GetSandbox", ref{p.SandboxID}, &out)
+	switch {
+	case codeOf(err) == "not_found":
+		return s.now().Sub(time.UnixMilli(p.At)) < recent, 1, ""
+	case err != nil:
+		s.logf("depot: look at sandbox %s: %v", p.SandboxID, err)
+		return true, 0, ""
+	case !out.Sandbox.ended():
+		return true, 0, ""
+	}
+	lines, err := s.output(ctx, token, p.SandboxID, p.Command)
+	if err != nil && errors.Is(passing(err), engine.ErrPassing) {
+		s.logf("depot: read the logs of sandbox %s: %v", p.SandboxID, err)
+		return true, 0, ""
+	}
+	why, code, ok := verdict(name, lines)
+	if !ok {
+		return false, 1, "" // ended from outside: the lines do not say why
+	}
+	return false, code, why
+}
+
+// verdict is the exit code of a runner that its script named in its last
+// line, and the line before, which says why if it is not 0: the person
+// cannot look at the logs of a sandbox on Depot's pages.
+func verdict(name string, lines []string) (why string, code int, ok bool) {
+	for i := len(lines) - 1; i >= 0; i-- {
+		text, found := strings.CutPrefix(strings.TrimSpace(lines[i]), "The runner "+name+" ended with code ")
+		if !found {
+			continue
+		}
+		code, err := strconv.Atoi(text)
+		if err != nil {
+			continue
+		}
+		for i--; i >= 0 && why == "" && code != 0; i-- {
+			why = short(lines[i])
+		}
+		return why, code, true
+	}
+	return "", 0, false
 }
 
 // Status implements engine.Hosts. Nothing has to reach CI-Plane from
@@ -454,37 +508,53 @@ func (s *Service) Status(int64) engine.WorkerStatus {
 // Org implements api.Depot: the organisation on Depot a token belongs to.
 func (s *Service) Org(ctx context.Context, token string) (api.DepotAccount, error) {
 	var out api.DepotAccount
-	bad := func(msg string) error { return api.FieldError{Field: "depotToken", Message: msg} }
-	if strings.HasPrefix(token, "depot_project_") {
-		return out, bad("This is the token of a project, which may only build images. Create a token of the organisation on Depot under Settings, API Tokens, and enter that one")
+	if err := s.may(ctx, token); err != nil {
+		return out, err
 	}
-	// What CI-Plane does with the token: sandboxes, and reading the usage.
+	// Depot names the organisation of such a token only with its projects:
+	// ListOrganizations is for the tokens of people.
+	var list struct {
+		Projects []struct {
+			OrgID string `json:"organizationId"`
+		} `json:"projects"`
+	}
+	if err := s.call(ctx, token, projects+"ListProjects", struct{}{}, &list); err != nil {
+		return out, fmt.Errorf("Depot could not say which organisation the token belongs to: %w", err)
+	}
+	for _, p := range list.Projects {
+		if out.OrgID != "" && out.OrgID != p.OrgID {
+			return api.DepotAccount{}, bad("This token reaches several organisations on Depot. Create one under Settings, API Tokens of the organisation, and enter it here")
+		}
+		out.OrgID = p.OrgID
+	}
+	if out.OrgID == "" {
+		return out, bad("Depot says which organisation a token belongs to only once it has a project. Create one on Depot under Projects, New project (it costs nothing while it is not used), and try again")
+	}
+	return out, nil
+}
+
+// bad is an error about a token.
+func bad(msg string) error { return api.FieldError{Field: "depotToken", Message: msg} }
+
+// may says what is wrong with a token for what CI-Plane does with it:
+// sandboxes, and reading the usage.
+func (s *Service) may(ctx context.Context, token string) error {
+	if strings.HasPrefix(token, "depot_project_") {
+		return bad("This is the token of a project, which may only build images. Create a token of the organisation on Depot under Settings, API Tokens, and enter that one")
+	}
 	if _, err := s.page(ctx, token); err != nil {
 		if refused(err) {
-			return out, bad("Depot does not accept this token. Create an API token of the organisation on Depot under Settings, API Tokens, and enter it here")
+			return bad("Depot does not accept this token. Create an API token of the organisation on Depot under Settings, API Tokens, and enter it here")
 		}
-		return out, fmt.Errorf("Depot could not be asked about the token: %w", err)
+		return fmt.Errorf("Depot could not be asked about the token: %w", err)
 	}
 	if _, err := s.period(ctx, token); err != nil {
 		if refused(err) {
-			return out, bad("Depot does not let this token read the usage. Create an API token of the organisation on Depot under Settings, API Tokens, and enter it here")
+			return bad("Depot does not let this token read the usage. Create an API token of the organisation on Depot under Settings, API Tokens, and enter it here")
 		}
-		return out, fmt.Errorf("Depot could not be asked about the usage: %w", err)
+		return fmt.Errorf("Depot could not be asked about the usage: %w", err)
 	}
-	var orgs struct {
-		Organizations []struct {
-			ID   string `json:"orgId"`
-			Name string `json:"name"`
-		} `json:"organizations"`
-	}
-	if err := s.call(ctx, token, organizations+"ListOrganizations", struct{}{}, &orgs); err != nil {
-		return out, fmt.Errorf("Depot could not say which organisation the token belongs to: %w", err)
-	}
-	if len(orgs.Organizations) != 1 {
-		return out, bad("This is not the token of one organisation on Depot. Create one under Settings, API Tokens of the organisation, and enter it here")
-	}
-	out.OrgID, out.Name = orgs.Organizations[0].ID, orgs.Organizations[0].Name
-	return out, nil
+	return nil
 }
 
 // page asks for one sandbox, to see whether a token may.
@@ -501,7 +571,7 @@ func (s *Service) Check(ctx context.Context, pool model.Pool) api.RelayCheck {
 	out := api.RelayCheck{Problems: []string{}}
 	token, err := s.token(pool.Depot.AccountID)
 	if err == nil {
-		_, err = s.Org(ctx, token)
+		err = s.may(ctx, token)
 	}
 	if err != nil {
 		msg := strings.TrimRight(err.Error(), ".")

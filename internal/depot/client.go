@@ -20,9 +20,9 @@ import (
 // /<service>/<method>, a streaming one a POST of JSON messages with a
 // header of five bytes each.
 const (
-	sandboxes     = "/depot.sandbox.v1.SandboxService/"
-	usage         = "/depot.core.v1.UsageAnalyticsService/"
-	organizations = "/depot.core.v1.OrganizationService/"
+	sandboxes = "/depot.sandbox.v1.SandboxService/"
+	usage     = "/depot.core.v1.UsageAnalyticsService/"
+	projects  = "/depot.core.v1.ProjectService/"
 )
 
 // apiError is an answer of Depot's API that is not a success.
@@ -278,16 +278,9 @@ func (s *Service) kill(ctx context.Context, token, id string) error {
 	return err
 }
 
-// writeFile writes a small file that only the sandbox's user and root may
-// read.
-func (s *Service) writeFile(ctx context.Context, token, id, path string, data []byte) error {
-	return s.stream(ctx, token, sandboxes+"WriteFile", []any{
-		map[string]any{"init": map[string]any{"sandbox": ref{id}, "path": path, "mode": 0o600}},
-		map[string]any{"data": data},
-	}, nil)
-}
-
-// readFile reads a small file; ok is false if it is not there.
+// readFile reads a small file; ok is false if it is not there. What it reads
+// goes to the logs of the sandbox on Depot, as what WriteFile writes does:
+// nothing secret may go this way.
 func (s *Service) readFile(ctx context.Context, token, id, path string) (data []byte, ok bool, err error) {
 	err = s.stream(ctx, token, sandboxes+"ReadFile", []any{map[string]any{"sandbox": ref{id}, "path": path}}, func(b []byte) bool {
 		var m struct {
@@ -304,22 +297,44 @@ func (s *Service) readFile(ctx context.Context, token, id, path string) (data []
 	return data, err == nil, err
 }
 
-// run starts a command as root that goes on by itself, and returns once it
-// has started.
-func (s *Service) run(ctx context.Context, token, id, cmd string, args ...string) error {
-	started := false
+// run starts a command as root that goes on by itself, and returns its id
+// once it has started.
+func (s *Service) run(ctx context.Context, token, id string, env map[string]string, cmd string, args ...string) (string, error) {
+	started := ""
 	err := s.stream(ctx, token, sandboxes+"RunCommand", []any{map[string]any{
-		"sandbox": ref{id}, "cmd": cmd, "args": args, "cwd": "/", "sudo": true, "detached": true,
+		"sandbox": ref{id}, "cmd": cmd, "args": args, "env": env, "cwd": "/", "sudo": true, "detached": true,
 	}}, func(b []byte) bool {
 		var ev struct {
-			Started *struct{} `json:"started"`
+			Started struct {
+				ID string `json:"cmdId"`
+			} `json:"started"`
 		}
 		_ = json.Unmarshal(b, &ev)
-		started = started || ev.Started != nil
+		if ev.Started.ID != "" {
+			started = ev.Started.ID
+		}
 		return true
 	})
-	if err == nil && !started {
+	if err == nil && started == "" {
 		err = errors.New("Depot did not start the command in the sandbox")
 	}
-	return err
+	return started, err
+}
+
+// output is what a command in a sandbox wrote last, oldest line first; with
+// an empty command, what all of them did. Depot keeps it when the sandbox
+// has ended, but shows it on none of its pages.
+func (s *Service) output(ctx context.Context, token, id, command string) (lines []string, err error) {
+	err = s.stream(ctx, token, sandboxes+"TailSandboxLogs", []any{map[string]any{
+		"sandbox": ref{id}, "entries": 200, "commandId": command,
+	}}, func(b []byte) bool {
+		var m struct {
+			Message string `json:"message"`
+		}
+		if json.Unmarshal(b, &m) == nil {
+			lines = append(lines, m.Message)
+		}
+		return true
+	})
+	return lines, err
 }

@@ -161,6 +161,9 @@ type Container struct {
 	Runner   string // runner name
 	Running  bool
 	ExitCode int
+	// Why is what a runner on a pool said last before it failed, where
+	// CI-Plane can read it and the person could not look it up.
+	Why string
 	// OOMKilled says that the kernel stopped a process of the runner for
 	// lack of memory. Where the job had a slice of its own, its counters
 	// tell why: OverLimit, a limit inside the job was reached (its own, or

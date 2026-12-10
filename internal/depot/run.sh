@@ -2,15 +2,20 @@
 # runner's name, $2 the script that starts its containers, $3 after how many
 # minutes a runner without a job stops.
 #
-# $config holds the runner's configuration, written there by CI-Plane. The
-# exit code of the runner goes to $result, where CI-Plane reads it; then the
-# sandbox ends by itself, so that it costs nothing while CI-Plane is away.
+# $CI_PLANE_JITCONFIG holds the runner's configuration. $result says that the
+# runner runs, and then its exit code; CI-Plane reads it, and the last line of
+# the output once the sandbox has ended. It ends by itself, so that it costs
+# nothing while CI-Plane is away.
 name=$1 start=$2 idle=$3
-config=/tmp/ci-plane-config result=/tmp/ci-plane-exit
+jit=$CI_PLANE_JITCONFIG
+unset CI_PLANE_JITCONFIG
+result=/tmp/ci-plane-exit
+
+result() {
+  echo "$1" >"$result.part" && chmod 644 "$result.part" && mv "$result.part" "$result"
+}
 
 run() {
-  jit=$(cat "$config") && rm -f "$config" || { echo "The configuration of the runner is not there" >&2; return 1; }
-
   # The image has Docker, but maybe no service manager that started it.
   if ! docker info >/dev/null 2>&1; then
     service docker start >/dev/null 2>&1 || systemctl start docker >/dev/null 2>&1 || :
@@ -53,15 +58,16 @@ run() {
   done
   code=$(docker inspect -f '{{.State.ExitCode}}' "$name-runner" 2>/dev/null || echo 1)
   if [ "$code" != 0 ]; then
-    echo "The runner ended with code $code" >&2
     docker logs --tail 40 "$name-runner" 2>&1 || :
   fi
   return "$code"
 }
 
+result running
 run
 code=$?
-echo "$code" >"$result.part" && chmod 644 "$result.part" && mv "$result.part" "$result"
+echo "The runner $name ended with code $code"
+result "$code"
 # CI-Plane ends the sandbox once it has read the result, or once GitHub says
 # that the job is over.
 sleep 45

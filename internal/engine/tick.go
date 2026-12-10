@@ -883,6 +883,8 @@ func (e *Engine) compareContainers(ctx context.Context, w model.Worker, list []C
 			what = "its " + run + " is gone"
 		case model.IsPool(w.ID) && c.ExitCode == 0:
 			what = "its " + run + " ended"
+		case model.IsPool(w.ID) && c.Why != "":
+			what = "its " + run + " on " + where + " said: " + c.Why
 		case model.IsPool(w.ID):
 			what = "its " + run + " failed or was cancelled; its log on " + where + " says why"
 		case ok:

@@ -21,6 +21,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -109,6 +110,34 @@ func liveName() string {
 	return "ci-plane-live-" + hex.EncodeToString(suffix)
 }
 
+// conclusion is how the job that ran on a runner ended.
+func conclusion(t *testing.T, token, repo, runner string) string {
+	for range 10 {
+		var runs struct {
+			Runs []struct {
+				ID int64 `json:"id"`
+			} `json:"workflow_runs"`
+		}
+		github(t, token, "GET", "/repos/"+repo+"/actions/workflows/ci-plane-live.yml/runs?per_page=5", nil, &runs)
+		for _, run := range runs.Runs {
+			var jobs struct {
+				Jobs []struct {
+					Runner     string `json:"runner_name"`
+					Conclusion string `json:"conclusion"`
+				} `json:"jobs"`
+			}
+			github(t, token, "GET", fmt.Sprintf("/repos/%s/actions/runs/%d/jobs", repo, run.ID), nil, &jobs)
+			for _, j := range jobs.Jobs {
+				if j.Runner == runner && j.Conclusion != "" {
+					return j.Conclusion
+				}
+			}
+		}
+		time.Sleep(3 * time.Second)
+	}
+	return ""
+}
+
 // TestLive runs one job of LIVE_REPO in a sandbox, then looks whether the
 // sandbox ends by itself.
 func TestLive(t *testing.T) {
@@ -171,8 +200,11 @@ func TestLive(t *testing.T) {
 			continue
 		}
 		t.Logf("ended after %s with %d", time.Since(start).Round(time.Second), list[0].ExitCode)
-		if list[0].ExitCode != 0 || !online {
-			t.Fatalf("online %v, exit %d", online, list[0].ExitCode)
+		if list[0].ExitCode != 0 {
+			t.Fatalf("exit %d: %s", list[0].ExitCode, list[0].Why)
+		}
+		if got := conclusion(t, ghToken, repo, name); got != "success" {
+			t.Fatalf("the job: %q", got)
 		}
 		p, _ := s.pending(name)
 		token, _ := s.token(1)
@@ -185,10 +217,57 @@ func TestLive(t *testing.T) {
 			}
 			if out.Sandbox.ended() {
 				t.Logf("the sandbox ended by itself after %s: %+v", time.Since(end).Round(time.Second), out.Sandbox)
+				// How the runner ended is known without the sandbox too,
+				// and its configuration is in none of what Depot kept.
+				if list, err := s.List(t.Context(), w); err != nil || len(list) != 1 || list[0].Running || list[0].ExitCode != 0 {
+					t.Errorf("after its end: %+v %v", list, err)
+				}
+				lines, err := s.output(t.Context(), token, p.SandboxID, "")
+				if err != nil || len(lines) == 0 {
+					t.Errorf("logs: %q %v", lines, err)
+				}
+				for _, line := range lines {
+					if strings.Contains(line, reg.JIT[:40]) {
+						t.Error("the runner's configuration is in the logs")
+					}
+				}
 				return
 			}
 		}
 		t.Fatal("the sandbox did not end by itself")
 	}
 	t.Fatal("the runner did not end in time")
+}
+
+// TestLiveFailure starts a runner whose image does not exist: CI-Plane says
+// why it failed, before and after the sandbox ended.
+func TestLiveFailure(t *testing.T) {
+	s, pool, w := live(t)
+	name := liveName()
+	if err := s.Start(t.Context(), w, engine.RunnerSpec{Name: name, JITConfig: "e30=", Image: "ghcr.io/saschazesiger/no-such-image:1",
+		DindImage: model.DefaultSettings().DindImage, Machine: pool.Standard, Pool: pool.ID}); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer func() {
+		if err := s.Remove(t.Context(), w, name); err != nil {
+			t.Errorf("remove: %v", err)
+		}
+	}()
+	for start := time.Now(); time.Since(start) < 4*time.Minute; time.Sleep(5 * time.Second) {
+		list, err := s.List(t.Context(), w)
+		if err != nil || len(list) != 1 {
+			t.Fatalf("list: %+v %v", list, err)
+		}
+		if list[0].Running {
+			continue
+		}
+		t.Logf("failed after %s: %+v", time.Since(start).Round(time.Second), list[0])
+		time.Sleep(60 * time.Second)
+		after, err := s.List(t.Context(), w)
+		if err != nil || len(after) != 1 || after[0] != list[0] || after[0].Why == "" || after[0].ExitCode == 0 {
+			t.Fatalf("after the sandbox ended: %+v %v", after, err)
+		}
+		return
+	}
+	t.Fatal("the runner did not fail")
 }

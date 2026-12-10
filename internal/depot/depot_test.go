@@ -31,6 +31,7 @@ type box struct {
 	Create           map[string]any
 	Files            map[string]string
 	Commands         []map[string]any
+	Logs             []string
 	Timeout          any
 	gets             int
 }
@@ -40,8 +41,10 @@ type fake struct {
 	t  *testing.T
 	mu sync.Mutex
 	// boxes are the sandboxes, oldest first.
-	boxes   []*box
-	minutes string
+	boxes []*box
+	// projects are the organisations of the projects.
+	projects []string
+	minutes  string
 	// fail answers a method with an error instead: "code message", with
 	// lost, after it was carried out.
 	fail map[string]string
@@ -142,6 +145,10 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		messages = []any{map[string]any{"sandbox": b.view()}}
 	case "GetSandbox":
 		b := f.find(in[0]["id"].(string))
+		if b == nil {
+			code, msg = "not_found", "no such sandbox"
+			break
+		}
 		b.gets++
 		switch {
 		case b.Status != "SANDBOX_STATUS_CREATED" && b.Status != "SANDBOX_STATUS_STARTING":
@@ -156,7 +163,10 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "ListSandboxes":
 		var all []any
 		for _, b := range f.boxes {
-			all = append([]any{b.view()}, all...)
+			// Those that ended are not listed, whatever the filter.
+			if !(sandbox{Status: b.Status}).ended() {
+				all = append([]any{b.view()}, all...)
+			}
 		}
 		from := 0
 		if tok, _ := in[0]["pageToken"].(string); tok != "" {
@@ -187,24 +197,13 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		b := f.find(id(in[0]))
 		b.Timeout = in[0]["timeoutMinutes"]
 		messages = []any{map[string]any{"sandbox": b.view()}}
-	case "WriteFile":
-		init := in[0]["init"].(map[string]any)
-		b := f.find(id(init))
-		if b.Status != "SANDBOX_STATUS_RUNNING" {
-			code, msg = "failed_precondition", "not running"
-			break
+	case "TailSandboxLogs":
+		b := f.find(id(in[0]))
+		if c := in[0]["commandId"]; c != "c1" && c != "" {
+			f.t.Errorf("logs of %v", in[0])
 		}
-		data := ""
-		for _, m := range in[1:] {
-			var v struct{ Data []byte }
-			j, _ := json.Marshal(m)
-			_ = json.Unmarshal(j, &v)
-			data += string(v.Data)
-		}
-		b.Files[init["path"].(string)] = data
-		messages = []any{map[string]any{"bytesWritten": fmt.Sprint(len(data))}}
-		if init["mode"] != float64(0o600) {
-			f.t.Errorf("mode: %v", init["mode"])
+		for _, line := range b.Logs {
+			messages = append(messages, map[string]any{"message": line, "source": "stdout"})
 		}
 	case "ReadFile":
 		b := f.find(id(in[0]))
@@ -217,11 +216,16 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "RunCommand":
 		b := f.find(id(in[0]))
 		b.Commands = append(b.Commands, in[0])
+		b.Files[resultPath] = "running\n"
 		messages = []any{map[string]any{"started": map[string]string{"cmdId": "c1"}}}
 	case "GetCurrentPeriodUsage":
 		messages = []any{map[string]any{"periodStart": "2026-12-05T00:00:00Z", "periodEnd": "2027-01-05T00:00:00Z", "sandboxMinutes": f.minutes}}
-	case "ListOrganizations":
-		messages = []any{map[string]any{"organizations": []any{map[string]string{"orgId": "o1", "name": "Acme"}}}}
+	case "ListProjects":
+		list := []any{}
+		for _, org := range f.projects {
+			list = append(list, map[string]string{"projectId": "p", "organizationId": org, "name": "default"})
+		}
+		messages = []any{map[string]any{"projects": list}}
 	default:
 		f.t.Errorf("unexpected method %s", r.URL.Path)
 	}
@@ -248,7 +252,7 @@ func newRig(t *testing.T) *rig {
 	}
 	t.Cleanup(func() { st.Close() })
 	bx, _ := secret.New(make([]byte, 32))
-	f := &fake{t: t, fail: map[string]string{}, lost: map[string]bool{}, page: 2, minutes: "0"}
+	f := &fake{t: t, projects: []string{"o1", "o1"}, fail: map[string]string{}, lost: map[string]bool{}, page: 2, minutes: "0"}
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
 	r := &rig{Service: New(st, bx, t.Logf), t: t, fake: f, now: time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)}
@@ -311,12 +315,12 @@ func TestRunnerInASandbox(t *testing.T) {
 	if len(b.Commands) != 1 || b.Commands[0]["sudo"] != true || b.Commands[0]["detached"] != true {
 		t.Fatalf("commands: %v", b.Commands)
 	}
-	args, _ := json.Marshal(b.Commands[0])
+	args, _ := json.Marshal(b.Commands[0]["args"])
 	if !strings.Contains(string(args), "start ci-plane-x-1 runner:1") || strings.Contains(string(args), "jit-of-") {
 		t.Fatalf("command: %s", args)
 	}
-	if b.Files[configPath] != "jit-of-ci-plane-x-1" {
-		t.Fatalf("files: %v", b.Files)
+	if env := b.Commands[0]["env"].(map[string]any); env[configEnv] != "jit-of-ci-plane-x-1" {
+		t.Fatalf("environment: %v", env)
 	}
 	// What is stored does not hold the configuration.
 	_ = r.st.View(func(tx *store.Tx) error {
@@ -332,7 +336,8 @@ func TestRunnerInASandbox(t *testing.T) {
 	}
 	// The runner ended, its sandbox not yet.
 	b.Files[resultPath] = "3\n"
-	if c := r.list()["ci-plane-x-1"]; c.Running || c.ExitCode != 3 {
+	b.Logs = []string{"it broke", "The runner ci-plane-x-1 ended with code 3"}
+	if c := r.list()["ci-plane-x-1"]; c.Running || c.ExitCode != 3 || c.Why != "it broke" {
 		t.Fatalf("ended: %+v", c)
 	}
 	// Removing ends the sandbox; again is fine.
@@ -346,20 +351,36 @@ func TestRunnerInASandbox(t *testing.T) {
 	}
 }
 
+// A sandbox that has ended is not listed. One that powers itself off counts
+// as failed on Depot: how its runner ended stands in the logs.
 func TestSandboxThatEnded(t *testing.T) {
 	r := newRig(t)
+	line := "The runner ci-plane-x-%d ended with code %d"
 	for i, c := range []struct {
 		status string
-		exit   int
+		logs   []string
 		want   int
-	}{{statusFinished, 0, 0}, {statusFinished, 2, 1}, {statusCancelled, 0, 1}, {statusFailed, 0, 1}} {
+		why    string
+	}{
+		{statusFailed, []string{"The runner ci-plane-x-0 started.", fmt.Sprintf(line, 0, 0)}, 0, ""},
+		{statusFailed, []string{fmt.Sprintf(line, 1, 0), "no such image", "", fmt.Sprintf(line, 1, 7)}, 7, "no such image"},
+		{statusCancelled, []string{"The runner ci-plane-x-2 started."}, 1, ""},
+		{statusFailed, nil, 1, ""},
+	} {
 		name := fmt.Sprintf("ci-plane-x-%d", i)
 		if err := r.Start(t.Context(), r.w, r.spec(name, "2x8")); err != nil {
 			t.Fatal(err)
 		}
-		r.fake.boxes[i].Status, r.fake.boxes[i].ExitCode = c.status, c.exit
-		if got := r.list()[name]; got.Running || got.ExitCode != c.want {
-			t.Errorf("%s %d: %+v", c.status, c.exit, got)
+		r.fake.boxes[i].Status, r.fake.boxes[i].Logs = c.status, c.logs
+		for _, method := range []string{"GetSandbox", "TailSandboxLogs"} {
+			r.fake.fail[method] = "unavailable later"
+			if got := r.list()[name]; !got.Running {
+				t.Errorf("judged although %s fails: %+v", method, got)
+			}
+			delete(r.fake.fail, method)
+		}
+		if got := r.list()[name]; got.Running || got.ExitCode != c.want || got.Why != c.why {
+			t.Errorf("%s %q: %+v", c.status, c.logs, got)
 		}
 		// Ending one that has ended is fine.
 		if err := r.Remove(t.Context(), r.w, name); err != nil {
@@ -437,7 +458,6 @@ func TestFailedStartLeavesNothing(t *testing.T) {
 		{"CreateSandbox", "permission_denied no", false, false, "enter a new API token"},
 		{"CreateSandbox", "invalid_argument memory too large", false, false, "memory too large"},
 		{"GetSandbox", "unavailable x", false, true, "could not be asked"},
-		{"WriteFile", "failed_precondition x", false, false, "configuration"},
 		{"SetSandboxTimeout", "unavailable x", false, true, "as long as a job may take"},
 		{"RunCommand", "unavailable x", true, true, "could not be started"},
 	} {
@@ -525,7 +545,7 @@ func TestSandboxThatAppearsLate(t *testing.T) {
 func TestInterruptedLaunch(t *testing.T) {
 	r := newRig(t)
 	name := "ci-plane-x-1"
-	b := &box{ID: "b", Name: name, Status: statusRunning, Files: map[string]string{configPath: "jit"}}
+	b := &box{ID: "b", Name: name, Status: statusRunning, Files: map[string]string{}}
 	r.fake.boxes = []*box{b}
 	if err := r.savePending(name, pending{At: r.now.UnixMilli(), AccountID: 1, SandboxID: "b", Launching: true}); err != nil {
 		t.Fatal(err)
@@ -533,7 +553,7 @@ func TestInterruptedLaunch(t *testing.T) {
 	if c := r.list()[name]; c.Running {
 		t.Fatal("the script never ran")
 	}
-	delete(b.Files, configPath) // the script took it
+	b.Files[resultPath] = resultRuns // what the script does first
 	if c := r.list()[name]; !c.Running {
 		t.Fatal("the runner runs")
 	}
@@ -563,7 +583,7 @@ func TestRemoveWithoutTheOrganisation(t *testing.T) {
 func TestOrg(t *testing.T) {
 	r := newRig(t)
 	org, err := r.Org(t.Context(), orgToken)
-	if err != nil || org.OrgID != "o1" || org.Name != "Acme" {
+	if err != nil || org.OrgID != "o1" {
 		t.Fatalf("%+v %v", org, err)
 	}
 	for token, want := range map[string]string{
@@ -576,6 +596,16 @@ func TestOrg(t *testing.T) {
 			t.Errorf("%s: %v", token, err)
 		}
 	}
+	// Without a project Depot does not say whose token it is, but the pools
+	// that use it go on.
+	r.fake.projects = nil
+	if _, err := r.Org(t.Context(), orgToken); err == nil || !strings.Contains(err.Error(), "once it has a project") {
+		t.Errorf("no project: %v", err)
+	}
+	if got := r.Check(t.Context(), r.pool); len(got.Problems) != 0 {
+		t.Errorf("check without a project: %q", got.Problems)
+	}
+	r.fake.projects = []string{"o1"}
 	r.fake.fail["GetCurrentPeriodUsage"] = "permission_denied reader"
 	if _, err := r.Org(t.Context(), orgToken); err == nil || !strings.Contains(err.Error(), "read the usage") {
 		t.Errorf("no usage: %v", err)
