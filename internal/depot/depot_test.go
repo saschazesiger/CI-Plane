@@ -31,6 +31,7 @@ type box struct {
 	Create           map[string]any
 	Files            map[string]string
 	Commands         []map[string]any
+	Timeout          any
 	gets             int
 }
 
@@ -182,6 +183,10 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			b.Status = "SANDBOX_STATUS_CANCELLED"
 			messages = []any{map[string]any{"sandbox": b.view()}}
 		}
+	case "SetSandboxTimeout":
+		b := f.find(id(in[0]))
+		b.Timeout = in[0]["timeoutMinutes"]
+		messages = []any{map[string]any{"sandbox": b.view()}}
 	case "WriteFile":
 		init := in[0]["init"].(map[string]any)
 		b := f.find(id(init))
@@ -300,7 +305,7 @@ func TestRunnerInASandbox(t *testing.T) {
 	b := r.fake.boxes[0]
 	res, _ := b.Create["resources"].(map[string]any)
 	if b.Name != "ci-plane-x-1" || res["vcpus"] != 4.0 || res["memoryMb"] != 16384.0 || b.Create["architecture"] != "ARCHITECTURE_ARM64" ||
-		b.Create["timeoutMinutes"] != 1440.0 || b.Create["disableTailnet"] != true || b.Create["disableDepotCache"] != true {
+		b.Create["timeoutMinutes"] != 15.0 || b.Timeout != 1440.0 || b.Create["disableTailnet"] != true || b.Create["disableDepotCache"] != true {
 		t.Fatalf("created: %v", b.Create)
 	}
 	if len(b.Commands) != 1 || b.Commands[0]["sudo"] != true || b.Commands[0]["detached"] != true {
@@ -433,6 +438,7 @@ func TestFailedStartLeavesNothing(t *testing.T) {
 		{"CreateSandbox", "invalid_argument memory too large", false, false, "memory too large"},
 		{"GetSandbox", "unavailable x", false, true, "could not be asked"},
 		{"WriteFile", "failed_precondition x", false, false, "configuration"},
+		{"SetSandboxTimeout", "unavailable x", false, true, "as long as a job may take"},
 		{"RunCommand", "unavailable x", true, true, "could not be started"},
 	} {
 		r := newRig(t)
@@ -440,6 +446,20 @@ func TestFailedStartLeavesNothing(t *testing.T) {
 		err := r.Start(t.Context(), r.w, r.spec("ci-plane-x-1", "2x8"))
 		if err == nil || errors.Is(err, engine.ErrPassing) != c.passing || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s %q: %v (passing %v)", c.method, c.fail, err, errors.Is(err, engine.ErrPassing))
+		}
+		if c.method == "CreateSandbox" && c.passing && !c.lost {
+			// Nothing is there, but it could still appear: not forgotten
+			// before that is out of the question.
+			if x, ok := r.list()["ci-plane-x-1"]; !ok || x.Running {
+				t.Errorf("%q: forgotten too early", c.fail)
+			}
+			if err := r.Remove(t.Context(), r.w, "ci-plane-x-1"); !errors.Is(err, engine.ErrPassing) {
+				t.Errorf("%q: removed too early: %v", c.fail, err)
+			}
+			r.now = r.now.Add(3 * time.Minute)
+			if err := r.Remove(t.Context(), r.w, "ci-plane-x-1"); err != nil {
+				t.Errorf("%q: %v", c.fail, err)
+			}
 		}
 		if r.alive() != 0 || len(r.list()) != 0 {
 			t.Errorf("%s %q: %d sandboxes left, %v", c.method, c.fail, r.alive(), r.list())
@@ -483,6 +503,43 @@ func TestInterruptedStart(t *testing.T) {
 		if c := r.list()[name]; !c.Running {
 			t.Fatalf("started again: %+v", c)
 		}
+	}
+}
+
+// The answer to the creation is lost and the sandbox appears only after
+// CI-Plane has looked for it: it is found and ended later.
+func TestSandboxThatAppearsLate(t *testing.T) {
+	r := newRig(t)
+	r.fake.fail["CreateSandbox"] = "unavailable timeout"
+	if err := r.Start(t.Context(), r.w, r.spec("ci-plane-x-1", "2x8")); err == nil {
+		t.Fatal("no error")
+	}
+	r.fake.boxes = append(r.fake.boxes, &box{ID: "late", Name: "ci-plane-x-1", Status: statusRunning, Files: map[string]string{}})
+	if err := r.Remove(t.Context(), r.w, "ci-plane-x-1"); err != nil || r.alive() != 0 || len(r.list()) != 0 {
+		t.Fatalf("%v, %d left", err, r.alive())
+	}
+}
+
+// CI-Plane went away right when it started the script: whether the runner
+// runs shows in the sandbox, so that a job in it is not ended.
+func TestInterruptedLaunch(t *testing.T) {
+	r := newRig(t)
+	name := "ci-plane-x-1"
+	b := &box{ID: "b", Name: name, Status: statusRunning, Files: map[string]string{configPath: "jit"}}
+	r.fake.boxes = []*box{b}
+	if err := r.savePending(name, pending{At: r.now.UnixMilli(), AccountID: 1, SandboxID: "b", Launching: true}); err != nil {
+		t.Fatal(err)
+	}
+	if c := r.list()[name]; c.Running {
+		t.Fatal("the script never ran")
+	}
+	delete(b.Files, configPath) // the script took it
+	if c := r.list()[name]; !c.Running {
+		t.Fatal("the runner runs")
+	}
+	b.Files[resultPath] = "0"
+	if c := r.list()[name]; c.Running || c.ExitCode != 0 {
+		t.Fatalf("ended: %+v", c)
 	}
 }
 

@@ -45,8 +45,12 @@ const (
 	// itself, so that it costs nothing while CI-Plane cannot remove it.
 	idleMinutes = 20
 	// recent is how long a sandbox that was just created counts as running
-	// while Depot does not list it yet.
+	// while Depot does not list it yet, and how long one whose creation was
+	// not answered may still appear.
 	recent = 2 * time.Minute
+	// startMinutes is how long a sandbox lives until its runner is about to
+	// start: one that CI-Plane lost sight of before that ends by itself.
+	startMinutes = 15
 	// bootLimit is how long a sandbox may take to boot. Depot needs a few
 	// seconds as a rule.
 	bootLimit = 4 * time.Minute
@@ -95,7 +99,10 @@ type pending struct {
 	At        int64  `json:"at"` // when the sandbox was created, Unix ms
 	AccountID int64  `json:"accountId"`
 	SandboxID string `json:"sandboxId"` // empty until Depot said it
-	Started   bool   `json:"started"`   // the runner's script runs in it
+	// Launching is stored just before the runner's script is started, and
+	// Started once Depot has said that it runs.
+	Launching bool `json:"launching"`
+	Started   bool `json:"started"`
 }
 
 func (s *Service) pending(name string) (pending, bool) {
@@ -205,16 +212,22 @@ func (s *Service) start(ctx context.Context, token string, pool model.Pool, m mo
 		"name":           spec.Name,
 		"resources":      map[string]int{"vcpus": m.CPUs, "memoryMb": m.MemGB * 1024},
 		"architecture":   arch,
-		"timeoutMinutes": pool.RunLimit(),
+		"timeoutMinutes": startMinutes,
 		// The job gets what it gets on a worker: neither the tailnet of the
 		// organisation on Depot nor its cache.
 		"disableTailnet":    true,
 		"disableDepotCache": true,
 	}, &out); err != nil {
+		if codeOf(err) != "" && !errors.Is(passing(err), engine.ErrPassing) {
+			// Refused: there is nothing to look for.
+			if err := s.drop(spec.Name); err != nil {
+				return err
+			}
+		}
 		return fmt.Errorf("Depot created no sandbox for the runner: %w", err)
 	}
 	if out.Sandbox.ID == "" {
-		return errors.New("Depot created no sandbox for the runner")
+		return errors.New("Depot did not say which sandbox it created for the runner")
 	}
 	p.SandboxID = out.Sandbox.ID
 	if err := s.savePending(spec.Name, p); err != nil {
@@ -227,6 +240,16 @@ func (s *Service) start(ctx context.Context, token string, pool model.Pool, m mo
 	// or a variable: those show in the sandbox's page on Depot.
 	if err := s.writeFile(ctx, token, p.SandboxID, configPath, []byte(spec.JITConfig)); err != nil {
 		return fmt.Errorf("the runner's configuration could not be written into the sandbox: %w", err)
+	}
+	// From here on the sandbox may run a job: it lives as long as a job may
+	// take, and the intent says that the runner may be there although the
+	// answer is lost.
+	if err := s.call(ctx, token, sandboxes+"SetSandboxTimeout", map[string]any{"sandbox": ref{p.SandboxID}, "timeoutMinutes": pool.RunLimit()}, nil); err != nil {
+		return fmt.Errorf("the sandbox could not be kept for as long as a job may take: %w", err)
+	}
+	p.Launching = true
+	if err := s.savePending(spec.Name, p); err != nil {
+		return err
 	}
 	if err := s.run(ctx, token, p.SandboxID, "/bin/sh", "-c", runScript, "ci-plane", spec.Name, s.Script(spec), strconv.Itoa(idleMinutes)); err != nil {
 		return fmt.Errorf("the runner could not be started in the sandbox: %w", err)
@@ -289,6 +312,11 @@ func (s *Service) Remove(ctx context.Context, _ model.Worker, name string) error
 		if ids, err = s.byName(ctx, token, name, p); err != nil {
 			return passing(fmt.Errorf("cannot look for the sandbox of the runner on Depot: %w", err))
 		}
+		if len(ids) == 0 && s.now().Sub(time.UnixMilli(p.At)) < recent {
+			// Depot did not answer whether it creates one: it may still
+			// appear.
+			return passingErr{errors.New("Depot did not say whether it created a sandbox for the runner; CI-Plane looks again")}
+		}
 	}
 	for _, id := range ids {
 		if err := s.kill(ctx, token, id); err != nil {
@@ -344,7 +372,7 @@ func (s *Service) List(ctx context.Context, _ model.Worker) ([]engine.Container,
 		switch {
 		case starting:
 			out = append(out, engine.Container{Runner: name, Running: true})
-		case !p.Started:
+		case !p.Launching:
 			// The start was interrupted: whatever sandbox there is runs no
 			// runner. Starting it again ends that one first.
 			out = append(out, engine.Container{Runner: name, ExitCode: 1})
@@ -378,7 +406,7 @@ func (s *Service) List(ctx context.Context, _ model.Worker) ([]engine.Container,
 			case !ok:
 				c.Running, c.ExitCode = false, 1
 			case b.Status == statusRunning:
-				c.Running, c.ExitCode = s.state(ctx, token, b.ID)
+				c.Running, c.ExitCode = s.state(ctx, token, b.ID, e.p.Started)
 			case b.ended():
 				c.Running = false
 				if b.Status != statusFinished || b.ExitCode != 0 {
@@ -393,8 +421,15 @@ func (s *Service) List(ctx context.Context, _ model.Worker) ([]engine.Container,
 
 // state is whether the runner in a sandbox that runs still runs, and if
 // not, how it ended: its script leaves the exit code in a file before the
-// sandbox ends.
-func (s *Service) state(ctx context.Context, token, id string) (running bool, exit int) {
+// sandbox ends. started is false if CI-Plane went away before Depot said
+// that the script runs: it does not if the configuration is still there, as
+// the script takes it away first.
+func (s *Service) state(ctx context.Context, token, id string, started bool) (running bool, exit int) {
+	if !started {
+		if _, there, err := s.readFile(ctx, token, id, configPath); err == nil && there {
+			return false, 1
+		}
+	}
 	b, ok, err := s.readFile(ctx, token, id, resultPath)
 	if err != nil {
 		s.logf("depot: read the result in sandbox %s: %v", id, err)

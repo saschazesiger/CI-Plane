@@ -1298,7 +1298,7 @@ func TestBudgetOfIncludedMinutesOnDepot(t *testing.T) {
 	}
 	got := r.poolRow(p.ID)
 	// Two started minutes, at the rate of the larger machine (8 CPUs: 4).
-	if used := engine.PoolIncluded(got, nil, r.clock.Load()); used != 19990+float64(got.UsedSec)/60*4 {
+	if used := engine.PoolIncluded(got, nil, nil, r.clock.Load()); used != 19990+float64(got.UsedSec)/60*4 {
 		t.Fatalf("included minutes used: %v (%d s of its own)", used, got.UsedSec)
 	}
 	b := r.queue("acme/api", 12)
@@ -1332,7 +1332,7 @@ func TestBudgetInDollarsOnDepot(t *testing.T) {
 	r.world.SetUsage(p.ID, model.PoolUsage{IncludedMin: 20000, IncludedUsedMin: 21000}, nil)
 	r.advance(16 * 60)
 	r.pass(2)
-	if got := engine.PoolSpent(r.poolRow(p.ID), nil, r.clock.Load()); got != 6 {
+	if got := engine.PoolSpent(r.poolRow(p.ID), nil, nil, r.clock.Load()); got != 6 {
 		t.Fatalf("spent: %v", got)
 	}
 	b := r.queue("acme/api", 1)
@@ -1346,5 +1346,34 @@ func TestBudgetInDollarsOnDepot(t *testing.T) {
 	r.pass(3)
 	if j := r.job(b); !strings.Contains(j.Reason, "waits for its usage from Depot") {
 		t.Fatalf("without a reading: %q", j.Reason)
+	}
+}
+
+// Pools of one organisation on Depot share the minutes of its plan: what the
+// runners of one used since the last reading counts for the other too.
+func TestPoolsOfOneOrganisationOnDepotShareItsMinutes(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC).UnixMilli()
+	pool := func(id, account, used int64) model.Pool {
+		return model.Pool{ID: id, Name: "Depot", Kind: model.PoolDepot, Standard: "2x8", Large: "4x16", BudgetKind: model.BudgetFree,
+			Depot: model.DepotPool{AccountID: account, Plan: "startup"}, Month: "2026-12", UsedSec: used,
+			Usage: model.PoolUsage{Month: "2026-12", At: now - 60_000, IncludedMin: 20000, IncludedUsedMin: 19980}}
+	}
+	a, b, other := pool(1, 1, 0), pool(2, 1, 300), pool(3, 2, 6000)
+	runners := []model.Runner{{WorkerID: b.WorkerID(), State: model.RunnerBusy, Size: model.SizeStandard, OnlineAt: now - 6*60_000}}
+	pools := []model.Pool{a, b, other}
+	// 5 ended minutes at 4 CPUs are 10 of the plan, and 6 run on 2 CPUs.
+	if got := engine.PoolIncluded(a, pools, runners, now); got != 19996 {
+		t.Fatalf("used: %v", got)
+	}
+	if why := engine.PoolBudget(a, pools, runners, now); why != "" {
+		t.Fatal(why)
+	}
+	if why := engine.PoolBudget(a, pools, runners, now+4*60_000); !strings.Contains(why, "are used up") {
+		t.Fatalf("not used up: %q", why)
+	}
+	// What the reading had already counted is not counted again.
+	a.Usage.OwnSec = 600
+	if got := engine.PoolIncluded(a, pools, runners, now); got != 19986 {
+		t.Fatalf("used after the reading: %v", got)
 	}
 }

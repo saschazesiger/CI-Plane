@@ -124,13 +124,13 @@ func (s *Server) poolViews(tx *store.Tx, now int64) ([]poolView, error) {
 		}
 		v.OwnMin = (used + 59) / 60
 		v.UsedMin = int64(math.Ceil(engine.PoolMinutes(p, runners, now) - 1e-9))
-		v.SpentUSD = math.Round(engine.PoolSpent(p, runners, now)*100) / 100
+		v.SpentUSD = math.Round(engine.PoolSpent(p, pools, runners, now)*100) / 100
 		if p.IsCircleCI() {
 			v.Credits = int64(math.Ceil(engine.PoolCredits(p, runners, now) - 1e-9))
 		}
 		v.LimitMin = engine.IncludedLimit(p, now)
-		v.IncludedUsed = int64(math.Ceil(engine.PoolIncluded(p, runners, now) - 1e-9))
-		v.BudgetStop = engine.PoolBudget(p, runners, now)
+		v.IncludedUsed = int64(math.Ceil(engine.PoolIncluded(p, pools, runners, now) - 1e-9))
+		v.BudgetStop = engine.PoolBudget(p, pools, runners, now)
 		v.BudgetWaits = engine.UsageMissing(p, now)
 		if a, ok := poolAccount(tx, p.AccountID); ok {
 			v.OwnerType = a.OwnerType

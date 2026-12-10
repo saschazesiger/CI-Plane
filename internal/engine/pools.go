@@ -315,13 +315,13 @@ func PoolMinutes(p model.Pool, runners []model.Runner, now int64) float64 {
 // that GitHub does not show yet, their price as GitHub listed it in the
 // latest reading with minutes (before included minutes: better a little
 // early than a little late).
-func PoolSpent(p model.Pool, runners []model.Runner, now int64) float64 {
+func PoolSpent(p model.Pool, pools []model.Pool, runners []model.Runner, now int64) float64 {
 	u := p.Usage
 	if u.Month != monthOf(now) || u.At == 0 {
 		return 0
 	}
 	if p.IsDepot() {
-		return max(PoolIncluded(p, runners, now)-float64(u.IncludedMin), 0) * model.DepotMinuteUSD
+		return max(PoolIncluded(p, pools, runners, now)-float64(u.IncludedMin), 0) * model.DepotMinuteUSD
 	}
 	spent := u.NetUSD
 	if own := float64(poolUsedSec(p, runners, now)) / 60; own > u.Minutes {
@@ -353,37 +353,61 @@ func PoolCredits(p model.Pool, runners []model.Runner, now int64) float64 {
 	return u.Credits + float64(max(own-u.OwnSec, 0))/60*rate
 }
 
-// depotUnread is how many sandbox minutes of Depot's plans the runners of a
-// pool have used since Depot's count was read: the ones that ended since at
-// the larger of the pool's machines, the ones that run by their own size.
-// What ran when it was read is counted from its start, as Depot may not
-// have counted it: better a little early than a little late.
-func depotUnread(p model.Pool, runners []model.Runner, now int64) float64 {
-	rate := func(machine string) float64 {
-		m, ok := model.ParseDepotMachine(machine)
-		if !ok {
-			return 1
-		}
-		return m.Rate()
-	}
-	ended := int64(0)
-	if p.Month == monthOf(now) {
-		ended = max(p.UsedSec-p.Usage.OwnSec, 0)
-	}
-	used := float64(ended) / 60 * max(rate(p.Standard), rate(p.Large))
-	for _, r := range runners {
-		if r.WorkerID == p.WorkerID() && r.Active() && r.OnlineAt > 0 && now > r.OnlineAt {
-			used += float64(now-r.OnlineAt) / 60_000 * rate(p.Machine(r.Size))
+// depotUnread is how many sandbox minutes of Depot's plans CI-Plane's
+// runners in the organisation of a pool have used since Depot's count was
+// read: the ones that ended since, and the ones that run. What ran when it
+// was read is counted from its start, as Depot may not have counted it:
+// better a little early than a little late.
+func depotUnread(p model.Pool, pools []model.Pool, runners []model.Runner, now int64) float64 {
+	used := float64(max(depotEndedSec(p, pools, now)-p.Usage.OwnSec, 0)) / 60
+	for _, x := range depotPools(p, pools) {
+		for _, r := range runners {
+			if r.WorkerID == x.WorkerID() && r.Active() && r.OnlineAt > 0 && now > r.OnlineAt {
+				used += float64(now-r.OnlineAt) / 60_000 * depotRate(x.Machine(r.Size))
+			}
 		}
 	}
 	return used
+}
+
+// depotEndedSec is how many seconds of Depot's plans the runners that ended
+// this month used in all pools of p's organisation, at the larger of each
+// pool's machines.
+func depotEndedSec(p model.Pool, pools []model.Pool, now int64) int64 {
+	sec := 0.0
+	for _, x := range depotPools(p, pools) {
+		if x.Month == monthOf(now) {
+			sec += float64(x.UsedSec) * max(depotRate(x.Standard), depotRate(x.Large))
+		}
+	}
+	return int64(sec)
+}
+
+// depotPools is p and the other pools that share its organisation on Depot,
+// and with it the minutes of its plan.
+func depotPools(p model.Pool, pools []model.Pool) []model.Pool {
+	out := []model.Pool{p}
+	for _, x := range pools {
+		if x.ID != p.ID && x.IsDepot() && x.Depot.AccountID == p.Depot.AccountID {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+// depotRate is how many minutes of Depot's plans a minute on a machine is.
+func depotRate(machine string) float64 {
+	if m, ok := model.ParseDepotMachine(machine); ok {
+		return m.Rate()
+	}
+	return 1
 }
 
 // PoolBudget says why the budget of a pool lets it take no jobs now, or ""
 // if it does. A budget that rests on GitHub's billing also stops the pool
 // while CI-Plane has no recent reading of it: better a pool that waits
 // than a bill nobody wanted.
-func PoolBudget(p model.Pool, runners []model.Runner, now int64) string {
+func PoolBudget(p model.Pool, pools []model.Pool, runners []model.Runner, now int64) string {
 	u := p.Usage
 	if UsageMissing(p, now) {
 		why := "it has not been read this month yet"
@@ -402,7 +426,7 @@ func PoolBudget(p model.Pool, runners []model.Runner, now int64) string {
 			return fmt.Sprintf("%s has used %s of its %s credits of CircleCI this month", p.Name, thousands(int(used)), thousands(p.BudgetCredits))
 		}
 	case model.BudgetDollars:
-		spent := PoolSpent(p, runners, now)
+		spent := PoolSpent(p, pools, runners, now)
 		if p.IsDepot() && spent >= float64(p.BudgetUSD) {
 			return fmt.Sprintf("the sandboxes on Depot have cost %s beyond the plan, and the budget of %s is %s a month", dollars(spent), p.Name, dollars(float64(p.BudgetUSD)))
 		}
@@ -411,7 +435,7 @@ func PoolBudget(p model.Pool, runners []model.Runner, now int64) string {
 		}
 	case model.BudgetFree:
 		if p.IsDepot() {
-			if limit := IncludedLimit(p, now); limit > 0 && PoolIncluded(p, runners, now) >= float64(limit) {
+			if limit := IncludedLimit(p, now); limit > 0 && PoolIncluded(p, pools, runners, now) >= float64(limit) {
 				return fmt.Sprintf("%s only uses included minutes, and the %s sandbox minutes of the plan on Depot are used up", p.Name, thousands(limit))
 			}
 			return ""
@@ -420,7 +444,7 @@ func PoolBudget(p model.Pool, runners []model.Runner, now int64) string {
 		if u.AccountNetUSD >= 0.005 {
 			return fmt.Sprintf("%s only uses included minutes, and those of %s are used up this month (%s billed)", p.Name, owner, dollars(u.AccountNetUSD))
 		}
-		if limit := IncludedLimit(p, now); limit > 0 && PoolIncluded(p, runners, now) >= float64(limit) {
+		if limit := IncludedLimit(p, now); limit > 0 && PoolIncluded(p, pools, runners, now) >= float64(limit) {
 			return fmt.Sprintf("%s only uses included minutes, and the %s of the plan of %s are used up this month", p.Name, thousands(limit), owner)
 		}
 	case model.BudgetGitHub:
@@ -430,7 +454,7 @@ func PoolBudget(p model.Pool, runners []model.Runner, now int64) string {
 					p.Name, b.Entity, b.SKU, dollars(b.ConsumedUSD), dollars(float64(b.AmountUSD)))
 			}
 		}
-		if limit := IncludedLimit(p, now); limit > 0 && PoolIncluded(p, runners, now) >= float64(limit) {
+		if limit := IncludedLimit(p, now); limit > 0 && PoolIncluded(p, pools, runners, now) >= float64(limit) {
 			return fmt.Sprintf("%s follows the budgets on GitHub: they allow no paid usage, and the %s included minutes of the plan are used up this month", p.Name, thousands(limit))
 		}
 	}
@@ -463,13 +487,13 @@ func IncludedLimit(p model.Pool, now int64) int {
 // month: what GitHub counts for all private repositories, and the minutes
 // of this pool that GitHub does not show yet. On Depot it is what the
 // organisation's sandboxes used, beyond the included minutes too.
-func PoolIncluded(p model.Pool, runners []model.Runner, now int64) float64 {
+func PoolIncluded(p model.Pool, pools []model.Pool, runners []model.Runner, now int64) float64 {
 	u := p.Usage
 	if u.Month != monthOf(now) || u.At == 0 {
 		return 0
 	}
 	if p.IsDepot() {
-		return u.IncludedUsedMin + depotUnread(p, runners, now)
+		return u.IncludedUsedMin + depotUnread(p, pools, runners, now)
 	}
 	used := u.IncludedUsedMin
 	if own := float64(poolUsedSec(p, runners, now)) / 60; own > u.Minutes {
@@ -603,11 +627,15 @@ func (e *Engine) saveUsage(read model.Pool, u model.PoolUsage, readErr error, at
 		if err != nil {
 			return err
 		}
+		pools, err := tx.Pools()
+		if err != nil {
+			return err
+		}
 		// Only the budget itself is told: a missing reading has an event
 		// of its own.
 		before := ""
 		if !UsageMissing(p, at) {
-			before = PoolBudget(p, runners, at)
+			before = PoolBudget(p, pools, runners, at)
 		}
 		if readErr != nil {
 			if p.Usage.Error == "" && p.UsesBilling() {
@@ -633,14 +661,16 @@ func (e *Engine) saveUsage(read model.Pool, u model.PoolUsage, readErr error, at
 			// What the ended runners took is in the count of CircleCI or
 			// Depot; what runs, and ends later, is not yet.
 			u.OwnSec = 0
-			if p.Month == u.Month {
+			if p.IsDepot() {
+				u.OwnSec = depotEndedSec(p, pools, at)
+			} else if p.Month == u.Month {
 				u.OwnSec = p.UsedSec
 			}
 			p.Usage = u
 		}
 		after := ""
 		if !UsageMissing(p, at) {
-			after = PoolBudget(p, runners, at)
+			after = PoolBudget(p, pools, runners, at)
 		}
 		switch {
 		case before == "" && after != "":
@@ -698,8 +728,8 @@ func (s *snapshot) pickPool(j model.Job, z model.Size, active map[int64]int, wor
 			say(p.Name + " cannot be used while the Cloudflare tunnel is not connected")
 		case p.PausedUntil > s.now:
 			say(fmt.Sprintf("%s pauses until %s after %s", p.Name, clock(p.PausedUntil), failedStarts(p.Fails)))
-		case PoolBudget(p, s.runners, s.now) != "":
-			say(PoolBudget(p, s.runners, s.now))
+		case PoolBudget(p, s.pools, s.runners, s.now) != "":
+			say(PoolBudget(p, s.pools, s.runners, s.now))
 		case active[p.ID] >= p.Max:
 			say(inUse(p.Max, p.Name))
 		case p.Fails > 0 && active[p.ID] > 0:
@@ -814,6 +844,10 @@ func poolUsed(tx *store.Tx, r model.Runner, now int64) error {
 	if err != nil {
 		return ignoreMissing(err)
 	}
+	pools, err := tx.Pools()
+	if err != nil {
+		return err
+	}
 	end := r.EndedAt
 	if end == 0 {
 		end = now
@@ -823,9 +857,9 @@ func poolUsed(tx *store.Tx, r model.Runner, now int64) error {
 	if month := monthOf(now); p.Month != month {
 		p.Month, p.UsedSec = month, 0
 	}
-	before := PoolBudget(p, nil, now)
+	before := PoolBudget(p, pools, nil, now)
 	p.UsedSec += sec
-	if after := PoolBudget(p, nil, now); before == "" && after != "" {
+	if after := PoolBudget(p, pools, nil, now); before == "" && after != "" {
 		event(tx, model.LevelWarn, "pool.budget", after+"; it takes jobs again next month, or when you raise its budget", 0, "", p.WorkerID())
 	}
 	return tx.SavePool(p)

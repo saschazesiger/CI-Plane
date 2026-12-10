@@ -275,6 +275,8 @@ address: it goes on while the Cloudflare tunnel is down.
 - **Price.** Beyond the plan, Depot bills $0.00005 per CPU and second: $0.006 a minute for 2 CPUs, $0.012 for 4.
   Credits you have on Depot pay for it. [Budget](#-budget) says how to allow that.
 - **Time.** A sandbox lives up to 24 hours, so *A job may run at most* in the settings is the limit of a job.
+  Until its runner is about to start, it lives 15 minutes at most, so that one CI-Plane lost sight of does not cost
+  a day.
 - **A sandbox never outlives its runner for long.** CI-Plane ends it when the job is over. While CI-Plane is away, it
   ends by itself: after the runner has exited, and when no job came within 20 minutes.
 - **Not in the job:** the sandbox joins neither the tailnet of the organisation nor gets its token for Depot Cache,
