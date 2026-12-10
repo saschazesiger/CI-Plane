@@ -15,9 +15,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/saschazesiger/CI-Plane/internal/api"
 	"github.com/saschazesiger/CI-Plane/internal/engine"
 	"github.com/saschazesiger/CI-Plane/internal/model"
+	"github.com/saschazesiger/CI-Plane/internal/provider"
 	"github.com/saschazesiger/CI-Plane/internal/store"
 )
 
@@ -37,8 +37,6 @@ var relayRunnerRefs = []string{
 	"saschazesiger/CI-Plane/.github/workflows/ci-plane-relay-runner.yml@refs/tags/relay-v2",
 }
 
-var _ engine.Hosts = (*Relay)(nil)
-
 // Relay runs the runners of the pools (model.Pool) on machines of GitHub
 // and of other providers of GitHub Actions runners. Starting a runner
 // dispatches the relay workflow in the pool's repository with the runner's
@@ -53,7 +51,7 @@ type Relay struct {
 	// Script returns the shell script that starts the containers of a
 	// runner, the same one a worker gets. It reads the runner's
 	// configuration as the first line of its input.
-	Script func(engine.RunnerSpec) string
+	Script func(provider.RunnerSpec) string
 
 	oidc *oidcVerifier
 
@@ -236,7 +234,7 @@ func (r *Relay) repo(accountID int64, name string) (relayRepo, error) {
 			}
 		}
 		if !ok {
-			return relayRepo{}, fmt.Errorf("pools start their runners only through an account for runners: connect %s under Pools, Accounts for runners, and install its app on %s; the pool moves to it by itself",
+			return relayRepo{}, fmt.Errorf("pools start their runners only through an account for runners: connect %s under Pools, Connections, and install its app on %s; the pool moves to it by itself",
 				ownerOf(name), name)
 		}
 		rr = alt
@@ -292,7 +290,7 @@ func (r *Relay) workflowPath(repo string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return p + "/actions/workflows/" + url.PathEscape(model.RelayWorkflow), nil
+	return p + "/actions/workflows/" + url.PathEscape(WorkflowFile), nil
 }
 
 // defaultBranch is the branch the workflow is dispatched on.
@@ -322,33 +320,32 @@ func (r *Relay) defaultBranch(ctx context.Context, rr relayRepo) (string, error)
 	return out.DefaultBranch, nil
 }
 
-// passingErr is a failure that says nothing about the relay: GitHub's rate
-// limit, a network error, an error of GitHub's own.
-type passingErr struct{ error }
-
-func (p passingErr) Unwrap() error        { return p.error }
-func (p passingErr) Is(target error) bool { return target == engine.ErrPassing }
-
-// passing marks err as passing if it is one.
+// passing marks err as passing if it says nothing about the pool: GitHub's
+// rate limit, a network error, an error of GitHub's own.
 func passing(err error) error {
 	var rl *RateLimitError
-	if err == nil || errors.As(err, &rl) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-		if err != nil {
-			return passingErr{err}
-		}
-		return nil
+	if errors.As(err, &rl) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return provider.Passing(err)
 	}
 	if st := statusOf(err); st == 0 || st >= 500 || st == http.StatusTooManyRequests {
-		return passingErr{err}
+		return provider.Passing(err)
 	}
 	return err
 }
 
-// Start implements engine.Hosts: it dispatches the relay workflow for the
+// Start implements provider.Hosts: it dispatches the relay workflow for the
 // runner. A run left of an earlier start under the same name is stopped
 // first, so it can be repeated.
-func (r *Relay) Start(ctx context.Context, _ model.Worker, spec engine.RunnerSpec) error {
-	rr, err := r.repo(spec.RelayAccount, spec.Repo)
+func (r *Relay) Start(ctx context.Context, _ model.Worker, spec provider.RunnerSpec) error {
+	var pool model.Pool
+	if err := r.s.st.View(func(tx *store.Tx) error {
+		var err error
+		pool, err = tx.Pool(spec.Pool)
+		return err
+	}); err != nil {
+		return fmt.Errorf("the pool of the runner is gone: %w", err)
+	}
+	rr, err := r.repo(pool.AccountID, pool.Repo)
 	if err != nil {
 		return err
 	}
@@ -360,7 +357,7 @@ func (r *Relay) Start(ctx context.Context, _ model.Worker, spec engine.RunnerSpe
 		base = strings.TrimRight(r.PublicURL(), "/")
 	}
 	if !strings.HasPrefix(base, "https://") {
-		return passingErr{errors.New("the Cloudflare tunnel is not connected, so the relay workflow could not reach CI-Plane; check it under Settings")}
+		return provider.Passing(errors.New("the Cloudflare tunnel is not connected, so the relay workflow could not reach CI-Plane; check it under Settings"))
 	}
 	// A run left of an earlier start of this runner is stopped first.
 	if old, ok := r.pending(spec.Name); ok {
@@ -373,7 +370,7 @@ func (r *Relay) Start(ctx context.Context, _ model.Worker, spec engine.RunnerSpe
 		return err
 	}
 	now := r.s.now()
-	b, _ := json.Marshal(relayPending{JITConfig: spec.JITConfig, At: now.UnixMilli(), Machine: spec.Machine, Hosted: spec.GitHubHosted,
+	b, _ := json.Marshal(relayPending{JITConfig: spec.JITConfig, At: now.UnixMilli(), Machine: spec.Machine, Hosted: pool.Kind == KindGitHub,
 		Image: spec.Image, DindImage: spec.DindImage, RepoID: rr.ID, Repo: rr.FullName, AccountID: rr.account.ID})
 	if err := r.s.st.Tx(func(tx *store.Tx) error { return r.s.box.Put(tx, pendingName(spec.Name), b) }); err != nil {
 		return err
@@ -397,10 +394,10 @@ func (r *Relay) Start(ctx context.Context, _ model.Worker, spec engine.RunnerSpe
 			} else if added {
 				// GitHub takes a moment before it starts a workflow that
 				// was just added: the engine starts again.
-				return passingErr{fmt.Errorf("CI-Plane added the relay workflow to %s; the runner starts again in a moment", rr.FullName)}
+				return provider.Passing(fmt.Errorf("CI-Plane added the relay workflow to %s; the runner starts again in a moment", rr.FullName))
 			}
 			return fmt.Errorf("the relay workflow .github/workflows/%s is not on the branch %s of %s: add it as the pool shows on the Pools page%s",
-				model.RelayWorkflow, branch, rr.FullName, letAdd(rr))
+				WorkflowFile, branch, rr.FullName, letAdd(rr))
 		case http.StatusUnprocessableEntity:
 			return fmt.Errorf("GitHub did not start the relay workflow in %s: %w. Replace the workflow with the one the pool shows on the Pools page", rr.FullName, err)
 		case http.StatusForbidden:
@@ -434,7 +431,7 @@ func (r *Relay) drop(name string) {
 	_ = r.s.st.Tx(func(tx *store.Tx) error { return r.s.box.Drop(tx, pendingName(name)) })
 }
 
-// Remove implements engine.Hosts: the run of the runner is cancelled if it
+// Remove implements provider.Hosts: the run of the runner is cancelled if it
 // still runs, in the repository it was started in, and the runner is
 // forgotten.
 func (r *Relay) Remove(ctx context.Context, _ model.Worker, name string) error {
@@ -475,7 +472,7 @@ func (r *Relay) stopAnywhere(ctx context.Context, name string) error {
 	seen := map[string]bool{}
 	for _, p := range pools {
 		key := strconv.FormatInt(p.AccountID, 10) + "/" + strings.ToLower(p.Repo)
-		if p.Repo == "" || !p.IsRelay() || seen[key] {
+		if p.Repo == "" || !relayed(p) || seen[key] {
 			continue
 		}
 		seen[key] = true
@@ -522,7 +519,7 @@ func (r *Relay) stop(ctx context.Context, rr relayRepo, name string, since time.
 		}
 	}
 	if wait && !seen && r.s.now().Sub(since) < relayRecent {
-		return passingErr{fmt.Errorf("the run of %s in %s does not show on GitHub yet", name, rr.FullName)}
+		return provider.Passing(fmt.Errorf("the run of %s in %s does not show on GitHub yet", name, rr.FullName))
 	}
 	return nil
 }
@@ -568,7 +565,7 @@ func (r *Relay) runs(ctx context.Context, rr relayRepo, from time.Time) ([]relay
 		_, err := r.s.getJSON(ctx, call{method: http.MethodGet, path: wf + "/runs?" + q.Encode(), auth: authInstallation, account: rr.AccountID, conditional: true}, &out)
 		if err != nil {
 			if statusOf(err) == http.StatusNotFound {
-				return nil, fmt.Errorf("%w: .github/workflows/%s is not in %s", errNoWorkflow, model.RelayWorkflow, rr.FullName)
+				return nil, fmt.Errorf("%w: .github/workflows/%s is not in %s", errNoWorkflow, WorkflowFile, rr.FullName)
 			}
 			return nil, passing(err)
 		}
@@ -583,10 +580,10 @@ func (r *Relay) runs(ctx context.Context, rr relayRepo, from time.Time) ([]relay
 	return nil, fmt.Errorf("the relay workflow in %s has more than 2000 runs in %d hours; CI-Plane cannot follow them all", rr.FullName, int(relayWindow.Hours()))
 }
 
-// List implements engine.Hosts: the runs of the relay workflow, as the
+// List implements provider.Hosts: the runs of the relay workflow, as the
 // runners they run. A run that ended successfully is a runner that exited
 // by itself.
-func (r *Relay) List(ctx context.Context, _ model.Worker) ([]engine.Container, error) {
+func (r *Relay) List(ctx context.Context, _ model.Worker) ([]provider.Container, error) {
 	// The repositories with runners of the relay: those of the runners
 	// that were dispatched and not removed yet.
 	type group struct {
@@ -651,7 +648,7 @@ func (r *Relay) List(ctx context.Context, _ model.Worker) ([]engine.Container, e
 		recent[k] = v
 	}
 	r.mu.Unlock()
-	by := map[string]engine.Container{}
+	by := map[string]provider.Container{}
 	for _, run := range runs {
 		if !strings.HasPrefix(run.Title, engine.NamePrefix) {
 			continue
@@ -661,7 +658,7 @@ func (r *Relay) List(ctx context.Context, _ model.Worker) ([]engine.Container, e
 		if at, ok := recent[run.Title]; ok && run.created().Before(at.Add(-time.Minute)) {
 			continue
 		}
-		c := engine.Container{Runner: run.Title, Running: run.Status != "completed"}
+		c := provider.Container{Runner: run.Title, Running: run.Status != "completed"}
 		if !c.Running && run.Conclusion != "success" {
 			c.ExitCode = 1
 		}
@@ -672,7 +669,7 @@ func (r *Relay) List(ctx context.Context, _ model.Worker) ([]engine.Container, e
 		by[run.Title] = c
 	}
 	for n := range unknown {
-		by[n] = engine.Container{Runner: n, Running: true}
+		by[n] = provider.Container{Runner: n, Running: true}
 	}
 	// A run GitHub does not list yet was only just dispatched.
 	now := r.s.now()
@@ -683,36 +680,35 @@ func (r *Relay) List(ctx context.Context, _ model.Worker) ([]engine.Container, e
 		case listed || now.Sub(at) > relayRecent:
 			delete(r.recent, name)
 		default:
-			by[name] = engine.Container{Runner: name, Running: true}
+			by[name] = provider.Container{Runner: name, Running: true}
 		}
 	}
 	r.mu.Unlock()
-	out := make([]engine.Container, 0, len(by))
+	out := make([]provider.Container, 0, len(by))
 	for _, c := range by {
 		out = append(out, c)
 	}
 	return out, nil
 }
 
-// Status implements engine.Hosts. The relay is there while CI-Plane can be
+// Status implements provider.Hosts. The relay is there while CI-Plane can be
 // reached from outside; whether GitHub runs the workflow shows when it is
 // tried.
-func (r *Relay) Status(int64) engine.WorkerStatus {
+func (r *Relay) Status(int64) provider.Status {
 	if r.PublicURL == nil || !strings.HasPrefix(r.PublicURL(), "https://") {
-		return engine.WorkerStatus{Error: "the Cloudflare tunnel is not connected, so the relay workflow could not reach CI-Plane"}
+		return provider.Status{Error: "the Cloudflare tunnel is not connected, so the relay workflow could not reach CI-Plane"}
 	}
-	return engine.WorkerStatus{Connected: true, At: r.s.now().UnixMilli()}
+	return provider.Status{Connected: true, At: r.s.now().UnixMilli()}
 }
 
-// Check says what keeps a pool with that repository from working, in words
-// for the person, and where the relay workflow can be added if it is
-// missing.
-func (r *Relay) Check(ctx context.Context, accountID int64, repo string) api.RelayCheck {
-	out := api.RelayCheck{Problems: []string{}}
+// Check implements provider.Provider: it says what keeps a pool from
+// working, and where the relay workflow can be added if it is missing.
+func (r *Relay) Check(ctx context.Context, p model.Pool) provider.Check {
+	out := provider.Check{Problems: []string{}}
 	if r.PublicURL == nil || !strings.HasPrefix(r.PublicURL(), "https://") {
 		out.Problems = append(out.Problems, "The Cloudflare tunnel is not set up or not connected, so the relay workflow could not reach CI-Plane. Check it under Settings.")
 	}
-	rr, err := r.repo(accountID, repo)
+	rr, err := r.repo(p.AccountID, p.Repo)
 	if err != nil {
 		out.Problems = append(out.Problems, upper(err.Error())+".")
 		return out
@@ -744,14 +740,14 @@ func (r *Relay) Check(ctx context.Context, accountID int64, repo string) api.Rel
 		if ierr != nil {
 			out.Problems = append(out.Problems, upper(ierr.Error())+".")
 		}
-		out.Problems = append(out.Problems, fmt.Sprintf("The relay workflow is not in %s. Add it as .github/workflows/%s on the default branch%s.", rr.FullName, model.RelayWorkflow, letAdd(rr)))
+		out.Problems = append(out.Problems, fmt.Sprintf("The relay workflow is not in %s. Add it as .github/workflows/%s on the default branch%s.", rr.FullName, WorkflowFile, letAdd(rr)))
 		if branch, err := r.defaultBranch(ctx, rr); err == nil {
 			segs := strings.Split(branch, "/")
 			for i := range segs {
 				segs[i] = url.PathEscape(segs[i])
 			}
 			out.AddURL = r.s.WebURL + "/" + rr.FullName + "/new/" + strings.Join(segs, "/") + "?" + url.Values{
-				"filename": {".github/workflows/" + model.RelayWorkflow}, "value": {workflowBody()},
+				"filename": {".github/workflows/" + WorkflowFile}, "value": {workflowBody()},
 			}.Encode()
 		}
 	case err != nil:
@@ -780,7 +776,7 @@ func letAdd(rr relayRepo) string {
 // replaced if it is not CI-Plane's. It reports whether CI-Plane added or
 // replaced it; false without an error when the app may not.
 func (r *Relay) installWorkflow(ctx context.Context, rr relayRepo) (bool, error) {
-	return r.writeFile(ctx, rr, ".github/workflows/"+model.RelayWorkflow, RelayWorkflowYAML, "CI-Plane's relay workflow", func(string) bool { return true })
+	return r.writeFile(ctx, rr, ".github/workflows/"+WorkflowFile, RelayWorkflowYAML, "CI-Plane's relay workflow", func(string) bool { return true })
 }
 
 // errMayNotWrite is an app that may not write files into a repository.
@@ -844,7 +840,7 @@ func (r *Relay) writeFile(ctx context.Context, rr relayRepo, path, content, what
 	return true, nil
 }
 
-// WriteFile implements api.Relay: it writes a file of CI-Plane's into a
+// WriteFile writes a file of CI-Plane's into a
 // private repository through the app of accountID, which must be allowed
 // to; replace says whether a different file there may be replaced.
 func (r *Relay) WriteFile(ctx context.Context, accountID int64, repo, path, content, what string, replace func(old string) bool) error {
@@ -895,9 +891,6 @@ func workflowBody() string {
 	}
 	return strings.Join(lines[i:], "")
 }
-
-// Workflow returns the relay workflow.
-func (r *Relay) Workflow() string { return RelayWorkflowYAML }
 
 // ServeHTTP hands the configuration of its runner to a run of the relay
 // workflow: POST with the run's OIDC token as bearer token. It is reachable
@@ -985,15 +978,15 @@ func (r *Relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	switch {
-	case !strings.EqualFold(claims.WorkflowRef, rr.FullName+"/.github/workflows/"+model.RelayWorkflow+"@refs/heads/"+branch):
-		fail(http.StatusForbidden, "only the workflow "+model.RelayWorkflow+" on the branch "+branch+" may collect runners")
+	case !strings.EqualFold(claims.WorkflowRef, rr.FullName+"/.github/workflows/"+WorkflowFile+"@refs/heads/"+branch):
+		fail(http.StatusForbidden, "only the workflow "+WorkflowFile+" on the branch "+branch+" may collect runners")
 		return
 	case claims.EventName != "workflow_dispatch" || !strings.EqualFold(claims.Actor, rr.account.Slug+"[bot]"):
 		fail(http.StatusForbidden, "only runs that CI-Plane started may collect runners")
 		return
 	case !slices.Contains(relayRunnerRefs, claims.JobWorkflowRef):
 		r.s.logf("relay: refused a run of %s from %s", rr.FullName, claims.JobWorkflowRef)
-		fail(http.StatusForbidden, "only the relay runner workflow of CI-Plane may collect runners; replace "+model.RelayWorkflow+" with the one CI-Plane shows")
+		fail(http.StatusForbidden, "only the relay runner workflow of CI-Plane may collect runners; replace "+WorkflowFile+" with the one CI-Plane shows")
 		return
 	}
 	// The run's title is the runner's name: GitHub says which run this is.
@@ -1080,7 +1073,7 @@ func (r *Relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	script := ""
 	if r.Script != nil {
-		script = r.Script(engine.RunnerSpec{Name: name, Image: cfg.Image, DindImage: cfg.DindImage})
+		script = r.Script(provider.RunnerSpec{Name: name, Image: cfg.Image, DindImage: cfg.DindImage})
 	}
 	_ = json.NewEncoder(w).Encode(map[string]string{"runner": name, "jitconfig": cfg.JITConfig, "script": script})
 }

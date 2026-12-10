@@ -25,10 +25,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/saschazesiger/CI-Plane/internal/api"
-	"github.com/saschazesiger/CI-Plane/internal/engine"
 	"github.com/saschazesiger/CI-Plane/internal/model"
 	"github.com/saschazesiger/CI-Plane/internal/node"
+	"github.com/saschazesiger/CI-Plane/internal/provider"
 	"github.com/saschazesiger/CI-Plane/internal/secret"
 	"github.com/saschazesiger/CI-Plane/internal/store"
 )
@@ -82,19 +81,18 @@ func live(t *testing.T) (*Service, model.Pool, model.Worker) {
 	box, _ := secret.New(key)
 	s := New(st, box, t.Logf)
 	s.Script = node.HostedStartScript
-	org, err := s.Org(t.Context(), token)
+	org, err := s.Connect(t.Context(), token)
 	if err != nil {
 		t.Fatalf("token: %v", err)
 	}
-	t.Logf("organisation %s (%s)", org.Name, org.OrgID)
+	t.Logf("organisation %s (%s)", org.Name, org.ExternalID)
 	var pool model.Pool
 	if err := st.Tx(func(tx *store.Tx) error {
-		pool, err = tx.AddPool(model.Pool{Name: "Depot", Kind: model.PoolDepot, Tier: 1, Enabled: true, Max: 1, Standard: machine,
-			Depot: model.DepotPool{AccountID: 1, Plan: model.DepotStartup}})
+		pool, err = tx.AddPool(model.Pool{Name: "Depot", Kind: Kind, Tier: 1, Enabled: true, Max: 1, Standard: machine, ConnectionID: 1, Plan: "startup"})
 		if err != nil {
 			return err
 		}
-		return box.Put(tx, api.DepotTokenName(1), []byte(token))
+		return box.Put(tx, provider.TokenName(1), []byte(token))
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +141,7 @@ func conclusion(t *testing.T, token, repo, runner string) string {
 func TestLive(t *testing.T) {
 	ghToken, repo := need(t, "GITHUB_TOKEN"), need(t, "LIVE_REPO")
 	s, pool, w := live(t)
-	before, err := s.PoolUsage(t.Context(), pool, time.Now().UTC().Year(), time.Now().UTC().Month())
+	before, err := s.Usage(t.Context(), pool, time.Now().UTC().Year(), time.Now().UTC().Month())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +160,7 @@ func TestLive(t *testing.T) {
 
 	set := model.DefaultSettings()
 	start := time.Now()
-	if err := s.Start(t.Context(), w, engine.RunnerSpec{Name: name, JITConfig: reg.JIT, Image: set.RunnerImage, DindImage: set.DindImage,
+	if err := s.Start(t.Context(), w, provider.RunnerSpec{Name: name, JITConfig: reg.JIT, Image: set.RunnerImage, DindImage: set.DindImage,
 		Machine: pool.Standard, Pool: pool.ID}); err != nil {
 		t.Fatalf("start: %v", err)
 	}
@@ -244,7 +242,7 @@ func TestLive(t *testing.T) {
 func TestLiveFailure(t *testing.T) {
 	s, pool, w := live(t)
 	name := liveName()
-	if err := s.Start(t.Context(), w, engine.RunnerSpec{Name: name, JITConfig: "e30=", Image: "ghcr.io/saschazesiger/no-such-image:1",
+	if err := s.Start(t.Context(), w, provider.RunnerSpec{Name: name, JITConfig: "e30=", Image: "ghcr.io/saschazesiger/no-such-image:1",
 		DindImage: model.DefaultSettings().DindImage, Machine: pool.Standard, Pool: pool.ID}); err != nil {
 		t.Fatalf("start: %v", err)
 	}

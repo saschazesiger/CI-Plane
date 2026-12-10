@@ -11,12 +11,13 @@ file. Read [docs/how-it-works.md](docs/how-it-works.md) for the design before ch
 | `internal/model/` | domain types, settings, label matching |
 | `internal/store/` | SQLite; the only place with SQL |
 | `internal/secret/` | encryption at rest |
-| `internal/engine/` | the scheduler and supervisor; defines `Forge` (GitHub) and `Fleet` (workers); `pools.go` runs runners on machines of other providers ([docs/pools.md](docs/pools.md)) |
-| `internal/sim/` | `Forge` and `Fleet` in memory: tests and demo mode |
+| `internal/engine/` | the scheduler and supervisor; defines `Forge` (GitHub) and `Fleet` (workers); `pools.go` runs runners on pools ([docs/pools.md](docs/pools.md)), `budget.go` keeps their budgets |
+| `internal/provider/` | the contract of a provider of pools: it describes itself (`About`) and implements `Provider`; nothing outside its package knows it by name ([docs/providers.md](docs/providers.md)) |
+| `internal/sim/` | `Forge`, `Fleet` and providers in memory: tests and demo mode |
 | `internal/node/` | workers over SSH: implements `engine.Fleet` and `api.Workers`; `docker.go` holds the start script of a runner, also used on pools |
-| `internal/github/` | GitHub Apps: implements `engine.Forge` and `api.GitHub`, webhooks; `relay.go` starts the runners of pools through the relay workflow and hands them out at `/webhook/relay` |
-| `internal/circleci/` | pools on CircleCI: starts their runners through a pipeline per runner (`config.yml` is the project's config) and hands them out at `/webhook/circleci` |
-| `internal/depot/` | pools on Depot: creates a sandbox per runner through Depot's API and runs `run.sh` in it |
+| `internal/github/` | GitHub Apps: implements `engine.Forge` and `api.GitHub`, webhooks; `relay.go` and `pools.go` are the provider of GitHub-hosted runners: the relay workflow, handed out at `/webhook/relay` |
+| `internal/circleci/` | the provider CircleCI: starts runners through a pipeline per runner (`config.yml` is the project's config) and hands them out at `/webhook/circleci` |
+| `internal/depot/` | the provider Depot: creates a sandbox per runner through Depot's API and runs `run.sh` in it |
 | `internal/api/` | CI-Plane's HTTP API, registered on the Z-Dash server; `services.go` holds the contracts |
 | `internal/demo/` | demo mode on the simulator |
 | `web/` | the interface, on the Z-Dash shell |
@@ -28,6 +29,8 @@ CI-Plane runs on the **Z-Dash server** (`github.com/saschazesiger/Z-Dash/server`
 - **Durability first.** Every action on a worker or on GitHub is idempotent and is stored as an intent before it is
   carried out. Nothing may depend on a webhook arriving, on the process staying alive, or on a worker answering.
   A change to `internal/engine` comes with a test on the simulator.
+- **No provider by name** outside its package and `cmd/ci-plane`: what differs between them is in `provider.About` or
+  an optional interface, never an `if kind ==` in the engine, the API or the interface.
 - **Only touch what is ours.** On a worker, CI-Plane creates and removes only Docker objects whose name starts with
   `ci-plane-` and that carry a `ci-plane.*` label. On GitHub, only runners named `ci-plane-*`.
 - **Errors are for the person in front of the interface.** Say what happened and what to do, in plain English.

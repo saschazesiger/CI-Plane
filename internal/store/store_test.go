@@ -301,7 +301,7 @@ func TestRunnerAccountsAreApart(t *testing.T) {
 		if err := tx.SetRunnerRepos(2, []model.Repo{{ID: 10, FullName: "acme/relay", Private: true}, {ID: 11, FullName: "jane/relay", Private: true}}); err != nil {
 			return err
 		}
-		_, err := tx.AddPool(model.Pool{Name: "GitHub", Kind: model.PoolGitHub, AccountID: 2, Repo: "jane/relay", Tier: 9, Max: 1, Standard: "ubuntu-latest", Enabled: true})
+		_, err := tx.AddPool(model.Pool{Name: "GitHub", Kind: "github", AccountID: 2, Repo: "jane/relay", Tier: 9, Max: 1, Standard: "ubuntu-latest", Enabled: true})
 		return err
 	})
 	if err != nil {
@@ -347,41 +347,6 @@ func TestRunnerAccountsAreApart(t *testing.T) {
 	})
 }
 
-func TestCircleCIPoolRoundTrip(t *testing.T) {
-	st, err := Open("")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	want := model.Pool{Name: "CircleCI", Kind: model.PoolCircleCI, Tier: 2, Max: 3, Standard: "large", Large: "xlarge", RunLimitMin: 180,
-		CircleCI: model.CircleCIPool{Project: "gh/acme/relay", DefinitionID: "d", Branch: "main", OrgID: "o", ProjectID: "p"}}
-	if err := st.Tx(func(tx *Tx) error {
-		p, err := tx.AddPool(want)
-		want.ID, want.CreatedAt = p.ID, p.CreatedAt
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	_ = st.View(func(tx *Tx) error {
-		got, err := tx.Pool(want.ID)
-		if err != nil || got.RunLimitMin != 180 || got.CircleCI != want.CircleCI {
-			t.Fatalf("got %+v %v", got, err)
-		}
-		return nil
-	})
-	want.CircleCI.Branch, want.RunLimitMin = "", 60
-	if err := st.Tx(func(tx *Tx) error { return tx.SavePool(want) }); err != nil {
-		t.Fatal(err)
-	}
-	_ = st.View(func(tx *Tx) error {
-		got, _ := tx.Pool(want.ID)
-		if got.RunLimitMin != 60 || got.CircleCI != want.CircleCI {
-			t.Fatalf("saved %+v", got)
-		}
-		return nil
-	})
-}
-
 func TestSettingsKeepAnOwnRunnerImage(t *testing.T) {
 	s := open(t, "")
 	err := s.Tx(func(tx *Tx) error {
@@ -399,33 +364,4 @@ func TestSettingsKeepAnOwnRunnerImage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-}
-
-func TestDepotPoolRoundTrip(t *testing.T) {
-	st := open(t, "")
-	want := model.Pool{Name: "Depot", Kind: model.PoolDepot, Tier: 2, Max: 3, Standard: "2x8",
-		Depot: model.DepotPool{AccountID: 4, Plan: model.DepotStartup}}
-	check := func() {
-		t.Helper()
-		_ = st.View(func(tx *Tx) error {
-			got, err := tx.Pool(want.ID)
-			if err != nil || got.Depot != want.Depot || got.CircleCI != want.CircleCI || got.BudgetCredits != 0 {
-				t.Fatalf("got %+v %v", got, err)
-			}
-			return nil
-		})
-	}
-	if err := st.Tx(func(tx *Tx) error {
-		p, err := tx.AddPool(want)
-		want.ID = p.ID
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	check()
-	want.Depot.Plan = model.DepotDeveloper
-	if err := st.Tx(func(tx *Tx) error { return tx.SavePool(want) }); err != nil {
-		t.Fatal(err)
-	}
-	check()
 }

@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/saschazesiger/CI-Plane/internal/engine"
+	"github.com/saschazesiger/CI-Plane/internal/provider"
 )
 
 // apiError is an answer of CircleCI's API that is not a success.
@@ -36,20 +36,14 @@ func statusOf(err error) int {
 	return 0
 }
 
-// passingErr is a failure that says nothing about the pool: CircleCI's rate
-// limit, a network error, an error of CircleCI's own.
-type passingErr struct{ error }
-
-func (p passingErr) Unwrap() error        { return p.error }
-func (p passingErr) Is(target error) bool { return target == engine.ErrPassing }
-
-// passing marks err as passing if it is one.
+// passing marks err as passing if it says nothing about the pool:
+// CircleCI's rate limit, a network error, an error of CircleCI's own.
 func passing(err error) error {
 	if err == nil {
 		return nil
 	}
 	if st := statusOf(err); st == 0 || st >= 500 || st == http.StatusTooManyRequests {
-		return passingErr{err}
+		return provider.Passing(err)
 	}
 	return err
 }

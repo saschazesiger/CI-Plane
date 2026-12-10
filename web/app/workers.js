@@ -9,7 +9,7 @@
  */
 import * as api from './api.js';
 import { ctx } from './main.js';
-import { ps, poolRowHtml, openPool, refreshPoolSheet, poolSheetAction, setPoolEnabled, openPoolDialog } from './pools.js';
+import { byOrder, openPool, poolRowHtml, poolSheetAction, ps, refreshPoolSheet, setPoolEnabled } from './pool-sheet.js';
 import {
   $, $$, M, esc, icon, head, ago, day, clock, span, gb, cpus, plural, chip, workerChip, meter, meterBlock, share, empty,
   switchHtml, busyButton, taskSteps, alertHtml, toast, toastError, setError, showFieldErrors, clearErrors,
@@ -20,7 +20,7 @@ const DS = window.DS;
 const MAX_TIER = 9;
 
 /*
- * openId: the worker in the sheet; the pool in the sheet is ps.poolId (pools.js).
+ * openId: the worker in the sheet; the pool in the sheet is ps.poolId (pool-sheet.js).
  */
 const state = { openId: 0, saving: false, applied: null, sorted: null };
 
@@ -29,8 +29,6 @@ function tierNote(tier, first, workers, pools) {
   const when = tier === first ? 'Used first' : 'Used when the tiers above are full or off';
   return workers + pools > 1 ? `${when}; takes turns` : when;
 }
-
-const byOrder = (x, y) => x.tier - y.tier || x.position - y.position || x.id - y.id;
 
 function liveText(w) {
   const l = w.live;
@@ -336,18 +334,18 @@ const view = {
       state.openId = Number(params.get('open')) || 0;
       ps.poolId = Number(params.get('pool')) || 0;
     }
-    const [w, p] = await Promise.all([api.get('/api/workers'), api.get('/api/pools')]);
-    return { ...w, ...p };
+    const [w, p, a] = await Promise.all([api.get('/api/workers'), api.get('/api/pools'), api.get('/api/runner-accounts')]);
+    return { ...w, ...p, runnerAccounts: a.accounts };
   },
 
   html(d) {
     const action = `<a class="ds-btn ds-btn--filled" href="#/workers/add">${icon('plus', 16)}Add worker</a>` +
-      (d.available ? `<a class="ds-btn" href="#/pools">${icon('cloud', 16)}Pools</a>` : '');
+      (d.providers.length ? `<a class="ds-btn" href="#/pools">${icon('cloud', 16)}Pools</a>` : '');
     const lead = 'Your servers, and the pools of runners from other providers (set up under Pools). Tier 1 is used first; inside a tier, everyone with room takes turns, so the jobs spread evenly.';
     if (!d.workers.length && !d.pools.length) {
       return head('Workers', lead, action) + `<section class="ds-card">${empty({ glyph: 'server', title: 'No worker yet',
         text: 'A worker is any Linux server CI-Plane reaches over SSH. Its setup is one command.' +
-          (d.available ? ' A pool runs jobs on machines of another provider, like GitHub-hosted runners; set one up under Pools.' : ''),
+          (d.providers.length ? ' A pool runs jobs on machines of another provider; set one up under Pools.' : ''),
         action: '<a class="ds-btn ds-btn--tonal" href="#/workers/add">Add the first worker</a>' })}</section>`;
     }
     return head('Workers', lead, action) +
@@ -394,7 +392,6 @@ const view = {
       let el;
       if ((el = t.closest('[data-open]'))) openWorker(Number(el.getAttribute('data-open')), el);
       else if ((el = t.closest('[data-open-pool]'))) openPool(Number(el.getAttribute('data-open-pool')), el);
-      else if ((el = t.closest('[data-act="add-pool"]'))) openPoolDialog(null, el);
     } else if (type === 'change' && t.hasAttribute('data-enable')) {
       setEnabled(t);
     } else if (type === 'change' && t.hasAttribute('data-pool-enable')) {

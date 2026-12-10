@@ -10,23 +10,20 @@ import (
 	"github.com/saschazesiger/CI-Plane/internal/engine"
 	"github.com/saschazesiger/CI-Plane/internal/github"
 	"github.com/saschazesiger/CI-Plane/internal/node"
+	"github.com/saschazesiger/CI-Plane/internal/provider"
 	"github.com/saschazesiger/CI-Plane/internal/secret"
 	"github.com/saschazesiger/CI-Plane/internal/store"
 )
 
-// Services are the real connections to GitHub and the workers; the
-// Cloudflare tunnel belongs to the Z-Dash server.
+// Services are the real connections to GitHub, the workers and the providers
+// of pools; the Cloudflare tunnel belongs to the Z-Dash server.
 type Services struct {
-	Forge   engine.Forge  // GitHub, as the engine needs it
-	Fleet   engine.Fleet  // the workers, as the engine needs it
-	Workers api.Workers   // the workers, as the interface needs them
-	GitHub  api.GitHub    // the GitHub Apps
-	Relay   *github.Relay // the failover to GitHub-hosted runners
-	// CircleCI runs the runners of the pools on CircleCI.
-	CircleCI *circleci.Service
-	// Depot runs the runners of the pools on Depot.
-	Depot   *depot.Service
-	Billing engine.Billing // what GitHub bills for the pools
+	Forge   engine.Forge // GitHub, as the engine needs it
+	Fleet   engine.Fleet // the workers, as the engine needs it
+	Workers api.Workers  // the workers, as the interface needs them
+	GitHub  api.GitHub   // the GitHub Apps
+	// Providers run the runners of the pools.
+	Providers *provider.Registry
 	// Webhook builds the handler for GitHub's webhooks on the tunnel listener.
 	Webhook func(onJob func(engine.JobEvent) error) http.Handler
 	Run     []func(ctx context.Context) // background loops, run until shutdown
@@ -40,20 +37,26 @@ func buildServices(st *store.Store, box *secret.Box, publicURL func() string, lo
 		return Services{}, err
 	}
 	gh := github.New(st, box, logf)
-	// Runs of the relay workflow reach CI-Plane through the tunnel only.
-	relay := github.NewRelay(gh, publicURL)
-	// A runner on a machine of a pool starts with the script of a worker.
-	relay.Script = node.HostedStartScript
-	// So are pipelines on CircleCI, and their runners start the same way.
-	circle := circleci.New(st, box, publicURL, logf)
-	circle.Script = node.HostedStartScript
-	// Sandboxes of Depot never ask CI-Plane for anything: it starts the
-	// runner in them.
-	sandboxes := depot.New(st, box, logf)
-	sandboxes.Script = node.HostedStartScript
 	return Services{
-		Forge: gh, Fleet: nodes, Workers: nodes, GitHub: gh, Relay: relay, CircleCI: circle, Depot: sandboxes, Billing: gh,
+		Forge: gh, Fleet: nodes, Workers: nodes, GitHub: gh, Providers: providers(gh, st, box, publicURL, logf),
 		Webhook: gh.WebhookHandler,
 		Run:     []func(context.Context){nodes.Run, gh.Run},
 	}, nil
+}
+
+// providers are the providers of pools, in the order the interface shows
+// them. This is the one place to add one (docs/providers.md). Their machines
+// start a runner with the script of a worker.
+func providers(gh *github.Service, st *store.Store, box *secret.Box, publicURL func() string, logf func(string, ...any)) *provider.Registry {
+	relay := github.NewRelay(gh, publicURL)
+	relay.Script = node.HostedStartScript
+
+	circle := circleci.New(st, box, publicURL, logf)
+	circle.Script = node.HostedStartScript
+	circle.WriteFile = relay.WriteFile // its config goes into the repository of a pool
+
+	sandboxes := depot.New(st, box, logf)
+	sandboxes.Script = node.HostedStartScript
+
+	return provider.NewRegistry(relay, circle, sandboxes)
 }

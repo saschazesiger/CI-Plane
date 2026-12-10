@@ -211,10 +211,10 @@ func (s *Server) syncAccount(w http.ResponseWriter, r *http.Request) {
 // runnerAccountView is a runner account with what the Pools page shows.
 type runnerAccountView struct {
 	model.Account
-	Health     AccountHealth   `json:"health"`
-	InstallURL string          `json:"installUrl"`
-	Repos      []relayRepoView `json:"repos"`
-	Pools      []string        `json:"pools"` // names of the pools whose runs it starts
+	Health     AccountHealth  `json:"health"`
+	InstallURL string         `json:"installUrl"`
+	Repos      []poolRepoView `json:"repos"`
+	Pools      []string       `json:"pools"` // names of the pools whose runs it starts
 }
 
 func (s *Server) listRunnerAccounts(w http.ResponseWriter, r *http.Request) {
@@ -229,7 +229,7 @@ func (s *Server) listRunnerAccounts(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		for _, a := range accs {
-			v := runnerAccountView{Account: a, Health: AccountHealth{RateRemaining: -1}, Repos: []relayRepoView{}, Pools: []string{}}
+			v := runnerAccountView{Account: a, Health: AccountHealth{RateRemaining: -1}, Repos: []poolRepoView{}, Pools: []string{}}
 			if s.d.GitHub != nil {
 				v.Health = s.d.GitHub.Health(a.ID)
 				v.InstallURL = s.d.GitHub.InstallURL(a)
@@ -239,7 +239,7 @@ func (s *Server) listRunnerAccounts(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 			for _, p := range repos {
-				v.Repos = append(v.Repos, relayRepoView{AccountID: a.ID, Owner: a.Owner, Runners: true, FullName: p.FullName, Private: p.Private})
+				v.Repos = append(v.Repos, poolRepoView{AccountID: a.ID, Owner: a.Owner, FullName: p.FullName, Private: p.Private})
 			}
 			for _, p := range pools {
 				if p.AccountID == a.ID {

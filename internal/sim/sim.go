@@ -1,5 +1,5 @@
 // Package sim is a small world without GitHub and without servers: it
-// implements engine.Forge, engine.Fleet and engine.Billing in memory. Tests
+// implements engine.Forge, engine.Fleet and provider.Provider in memory. Tests
 // drive it step by step and inject failures; the demo mode lets it run by
 // itself.
 package sim
@@ -68,7 +68,7 @@ type World struct {
 	Starts       map[int64]int                // successful starts, by worker id
 	Specs        map[string]engine.RunnerSpec // what each runner was started with, by name
 
-	// GitHub's billing, by pool id: what PoolUsage returns, or the error
+	// The usage of the pools, by id: what PoolUsage returns, or the error
 	// it fails with, and how often it was asked.
 	billing     map[int64]model.PoolUsage
 	billingErr  map[int64]error
@@ -86,7 +86,7 @@ func New() *World {
 	}
 }
 
-// SetUsage sets what GitHub bills for a pool from now on; err, if not nil,
+// SetUsage sets what its provider counts for a pool from now on; err, if not nil,
 // is what reading it fails with instead.
 func (w *World) SetUsage(poolID int64, u model.PoolUsage, err error) {
 	w.mu.Lock()
@@ -94,14 +94,14 @@ func (w *World) SetUsage(poolID int64, u model.PoolUsage, err error) {
 	w.billing[poolID], w.billingErr[poolID] = u, err
 }
 
-// Reads is how often the billing of a pool was read.
+// Reads is how often the usage of a pool was read.
 func (w *World) Reads(poolID int64) int {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.billingRead[poolID]
 }
 
-// PoolUsage implements engine.Billing.
+// PoolUsage is what SetUsage set, as of the month that is asked for.
 func (w *World) PoolUsage(_ context.Context, p model.Pool, year int, month time.Month) (model.PoolUsage, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()

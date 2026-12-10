@@ -8,10 +8,36 @@ import (
 	"testing"
 	"time"
 
+	"github.com/saschazesiger/CI-Plane/internal/circleci"
+	"github.com/saschazesiger/CI-Plane/internal/depot"
 	"github.com/saschazesiger/CI-Plane/internal/engine"
+	"github.com/saschazesiger/CI-Plane/internal/github"
 	"github.com/saschazesiger/CI-Plane/internal/model"
+	"github.com/saschazesiger/CI-Plane/internal/provider"
+	"github.com/saschazesiger/CI-Plane/internal/sim"
 	"github.com/saschazesiger/CI-Plane/internal/store"
 )
+
+// The providers as they describe themselves and count, with their runners in
+// the simulated world.
+func (r *rig) github() *sim.Provider {
+	return sim.NewProvider(r.world, github.CountPool, github.PoolKinds()...)
+}
+func (r *rig) circleci() *sim.Provider {
+	return sim.NewProvider(r.world, circleci.Count, circleci.Describe())
+}
+func (r *rig) depot() *sim.Provider {
+	return sim.NewProvider(r.world, depot.Count, depot.Describe())
+}
+
+// over has other hosts run the runners of a provider.
+func over(p *sim.Provider, h engine.Hosts) *sim.Provider {
+	p.Hosts = h
+	return p
+}
+
+// uncounted is a provider that counts nothing itself.
+type uncounted struct{ provider.Provider }
 
 // newPoolRig is a rig with the two sizes of today and the pools run by the
 // simulated world.
@@ -21,14 +47,14 @@ func newPoolRig(t *testing.T) *rig {
 		def := model.DefaultSettings()
 		s.Sizes, s.DefaultSize = def.Sizes, def.DefaultSize
 	})
-	r.eng.Relay = r.world
+	r.eng.Providers = provider.NewRegistry(r.github(), r.circleci(), r.depot())
 	return r
 }
 
 // pool adds a pool of GitHub-hosted runners in the given tier.
 func (r *rig) pool(name string, tier int, change ...func(*model.Pool)) model.Pool {
 	r.t.Helper()
-	p := model.Pool{Name: name, Kind: model.PoolGitHub, AccountID: 77, Repo: "acme/relay", Tier: tier, Enabled: true, Max: 5, Standard: "ubuntu-latest"}
+	p := model.Pool{Name: name, Kind: github.KindGitHub, AccountID: 77, Repo: "acme/relay", Tier: tier, Enabled: true, Max: 5, Standard: "ubuntu-latest"}
 	for _, c := range change {
 		c(&p)
 	}
@@ -39,6 +65,21 @@ func (r *rig) pool(name string, tier int, change ...func(*model.Pool)) model.Poo
 	}))
 	r.world.Connect(p.WorkerID())
 	return p
+}
+
+// count is what a pool has used now, as the interface shows it.
+func (r *rig) count(id int64) provider.Count {
+	r.t.Helper()
+	c := provider.Counting{Pool: r.poolRow(id), Now: r.clock.Load()}
+	must(r.t, r.st.View(func(tx *store.Tx) error {
+		var err error
+		if c.Pools, err = tx.Pools(); err != nil {
+			return err
+		}
+		c.Runners, err = tx.ActiveRunners()
+		return err
+	}))
+	return r.eng.Providers.CountOf(c)
 }
 
 func (r *rig) poolRow(id int64) model.Pool {
@@ -124,7 +165,7 @@ func TestPoolTakesAJobThatWaitedLongEnough(t *testing.T) {
 		t.Fatalf("labels: %s", got)
 	}
 	r.pass(1)
-	if spec := r.world.Specs[x.Name]; spec.Machine != "ubuntu-latest" || spec.Repo != "acme/relay" || spec.RelayAccount != 77 || spec.MemMB != 0 {
+	if spec := r.world.Specs[x.Name]; spec.Machine != "ubuntu-latest" || spec.Pool != p.ID || spec.MemMB != 0 {
 		t.Fatalf("spec: %+v", spec)
 	}
 
@@ -349,7 +390,7 @@ type passingRelay struct {
 func (p *passingRelay) Start(ctx context.Context, w model.Worker, spec engine.RunnerSpec) error {
 	if p.fails > 0 {
 		p.fails--
-		return fmt.Errorf("%w: GitHub's API limit is used up", engine.ErrPassing)
+		return fmt.Errorf("%w: GitHub's API limit is used up", provider.ErrPassing)
 	}
 	return p.Hosts.Start(ctx, w, spec)
 }
@@ -357,7 +398,7 @@ func (p *passingRelay) Start(ctx context.Context, w model.Worker, spec engine.Ru
 func TestPassingFailuresDoNotPauseAPool(t *testing.T) {
 	r := newPoolRig(t)
 	p := r.pool("GitHub", 1)
-	r.eng.Relay = &passingRelay{Hosts: r.world, fails: 6}
+	r.eng.Providers = provider.NewRegistry(over(r.github(), &passingRelay{Hosts: r.world, fails: 6}))
 	id := r.queue("acme/api", 1)
 	r.run(60)
 	if got := r.poolRow(p.ID); got.Fails != 0 || got.PausedUntil != 0 {
@@ -370,7 +411,7 @@ func TestPassingFailuresDoNotPauseAPool(t *testing.T) {
 
 func TestPoolBudgetOfTheMonth(t *testing.T) {
 	r := newPoolRig(t)
-	p := r.pool("GitHub", 1, func(p *model.Pool) { p.BudgetMin = 3 })
+	p := r.pool("GitHub", 1, func(p *model.Pool) { p.BudgetKind, p.BudgetMin = model.BudgetMinutes, 3 })
 	a := r.queue("acme/api", 30) // about two and a half minutes
 	r.run(40)
 	if j := r.job(a); j.State != model.JobCompleted {
@@ -403,7 +444,7 @@ func TestPoolBudgetOfTheMonth(t *testing.T) {
 
 func TestBudgetCountsRunnersThatStillRun(t *testing.T) {
 	r := newPoolRig(t)
-	r.pool("GitHub", 1, func(p *model.Pool) { p.BudgetMin = 1 })
+	r.pool("GitHub", 1, func(p *model.Pool) { p.BudgetKind, p.BudgetMin = model.BudgetMinutes, 1 })
 	r.queue("acme/api", 1000)
 	r.run(15) // more than a minute
 	b := r.queue("acme/api", 1)
@@ -494,7 +535,7 @@ func TestRunsNobodyKnowsAreStopped(t *testing.T) {
 
 func TestPoolsWithoutARelayAreLeftAlone(t *testing.T) {
 	r := newPoolRig(t)
-	r.eng.Relay = nil
+	r.eng.Providers = nil
 	r.pool("GitHub", 1)
 	w := r.worker("alpha", 2)
 	id := r.queue("acme/api", 1)
@@ -572,7 +613,7 @@ func TestJobLeavesAPoolThatCannotStartItForAWorker(t *testing.T) {
 	r := newPoolRig(t)
 	p := r.pool("Free minutes", 1)
 	w := r.worker("alpha", 2)
-	r.eng.Relay = &passingRelay{Hosts: r.world, fails: 1000}
+	r.eng.Providers = provider.NewRegistry(over(r.github(), &passingRelay{Hosts: r.world, fails: 1000}))
 	id := r.queue("acme/api", 1)
 	r.run(12)
 	j := r.job(id)
@@ -621,7 +662,7 @@ func TestOneRunnerTriesAPoolAgain(t *testing.T) {
 // A runner that never came online ran on no machine: it uses no budget.
 func TestBudgetLeavesOutRunnersThatNeverRan(t *testing.T) {
 	r := newPoolRig(t)
-	p := r.pool("GitHub", 1, func(p *model.Pool) { p.BudgetMin = 100 })
+	p := r.pool("GitHub", 1, func(p *model.Pool) { p.BudgetKind, p.BudgetMin = model.BudgetMinutes, 100 })
 	r.world.NeverConnect[p.WorkerID()] = true
 	r.queue("acme/api", 1)
 	for i := 0; i < 30; i++ {
@@ -662,16 +703,8 @@ func TestJobOnAPoolEndsBeforeItsRunDoes(t *testing.T) {
 	}
 }
 
-// billingRig is a pool rig whose pools of GitHub-hosted runners have their
-// usage read from the simulated GitHub.
-func billingRig(t *testing.T) *rig {
-	r := newPoolRig(t)
-	r.eng.Billing = r.world
-	return r
-}
-
 func TestBudgetInDollarsFollowsWhatGitHubBills(t *testing.T) {
-	r := billingRig(t)
+	r := newPoolRig(t)
 	p := r.pool("GitHub", 1, func(p *model.Pool) { p.BudgetKind, p.BudgetUSD = model.BudgetDollars, 5 })
 	r.world.SetUsage(p.ID, model.PoolUsage{Minutes: 100, GrossUSD: 3, NetUSD: 2}, nil)
 	a := r.queue("acme/api", 1)
@@ -692,7 +725,7 @@ func TestBudgetInDollarsFollowsWhatGitHubBills(t *testing.T) {
 	r.pass(2)
 	b := r.queue("acme/api", 1)
 	r.pass(2)
-	if j := r.job(b); j.State != model.JobQueued || !strings.Contains(j.Reason, "GitHub has cost $5.50 of its $5 this month") {
+	if j := r.job(b); j.State != model.JobQueued || !strings.Contains(j.Reason, "GitHub has used $5.50 of its $5 this month") {
 		t.Fatalf("over the budget: %s %q", j.State, j.Reason)
 	}
 	if ev := r.events("pool.budget"); len(ev) != 1 || !strings.Contains(ev[0], "$5.50 of its $5") {
@@ -710,7 +743,7 @@ func TestBudgetInDollarsFollowsWhatGitHubBills(t *testing.T) {
 }
 
 func TestDollarsCountMinutesGitHubDoesNotShowYet(t *testing.T) {
-	r := billingRig(t)
+	r := newPoolRig(t)
 	// $0.01 a minute so far; GitHub shows 1 minute, CI-Plane counted more.
 	p := r.pool("GitHub", 1, func(p *model.Pool) { p.BudgetKind, p.BudgetUSD = model.BudgetDollars, 1 })
 	r.world.SetUsage(p.ID, model.PoolUsage{Minutes: 1, GrossUSD: 0.01, NetUSD: 0.99}, nil)
@@ -718,13 +751,13 @@ func TestDollarsCountMinutesGitHubDoesNotShowYet(t *testing.T) {
 	r.run(40)
 	b := r.queue("acme/api", 1)
 	r.pass(2)
-	if j := r.job(b); j.State != model.JobQueued || !strings.Contains(j.Reason, "has cost $1.01 of its $1") {
+	if j := r.job(b); j.State != model.JobQueued || !strings.Contains(j.Reason, "has used $1.01 of its $1") {
 		t.Fatalf("with the minutes not billed yet: %s %q", j.State, j.Reason)
 	}
 }
 
 func TestFreeMinutesOnly(t *testing.T) {
-	r := billingRig(t)
+	r := newPoolRig(t)
 	p := r.pool("GitHub", 1, func(p *model.Pool) { p.BudgetKind = model.BudgetFree })
 	r.world.SetUsage(p.ID, model.PoolUsage{Minutes: 1500, GrossUSD: 12, NetUSD: 0}, nil)
 	a := r.queue("acme/api", 1)
@@ -738,13 +771,13 @@ func TestFreeMinutesOnly(t *testing.T) {
 	r.pass(2) // GitHub is read in the background
 	b := r.queue("acme/api", 1)
 	r.pass(3)
-	if j := r.job(b); j.State != model.JobQueued || !strings.Contains(j.Reason, "only uses included minutes, and those of acme are used up this month ($0.02 billed)") {
+	if j := r.job(b); j.State != model.JobQueued || !strings.Contains(j.Reason, "only uses included minutes, and those of the plan are used up this month ($0.02 billed)") {
 		t.Fatalf("included minutes used up: %s %q", j.State, j.Reason)
 	}
 }
 
 func TestPoolFollowsTheBudgetsOnGitHub(t *testing.T) {
-	r := billingRig(t)
+	r := newPoolRig(t)
 	p := r.pool("GitHub", 1, func(p *model.Pool) { p.BudgetKind = model.BudgetGitHub })
 	budgets := []model.GitHubBudget{
 		{Scope: "organization", Entity: "acme", SKU: "actions", AmountUSD: 50, ConsumedUSD: 60, Stop: false}, // only alerts
@@ -779,7 +812,7 @@ func TestPoolFollowsTheBudgetsOnGitHub(t *testing.T) {
 }
 
 func TestBillingBudgetWaitsWhileGitHubCannotBeRead(t *testing.T) {
-	r := billingRig(t)
+	r := newPoolRig(t)
 	p := r.pool("GitHub", 1, func(p *model.Pool) { p.BudgetKind, p.BudgetUSD = model.BudgetDollars, 100 })
 	r.world.SetUsage(p.ID, model.PoolUsage{}, fmt.Errorf("the app may not read the billing of acme"))
 	a := r.queue("acme/api", 1)
@@ -826,8 +859,8 @@ func TestBillingBudgetWaitsWhileGitHubCannotBeRead(t *testing.T) {
 }
 
 func TestMinutesBudgetTakesGitHubsCountWhenItIsHigher(t *testing.T) {
-	r := billingRig(t)
-	p := r.pool("GitHub", 1, func(p *model.Pool) { p.BudgetMin = 100 })
+	r := newPoolRig(t)
+	p := r.pool("GitHub", 1, func(p *model.Pool) { p.BudgetKind, p.BudgetMin = model.BudgetMinutes, 100 })
 	r.world.SetUsage(p.ID, model.PoolUsage{Minutes: 120}, nil)
 	r.pass(2)
 	a := r.queue("acme/api", 1)
@@ -855,23 +888,47 @@ func TestMinutesBudgetTakesGitHubsCountWhenItIsHigher(t *testing.T) {
 	}
 }
 
-func TestUsageOfOtherProvidersIsNotRead(t *testing.T) {
-	r := billingRig(t)
-	p := r.pool("Blacksmith", 1, func(p *model.Pool) { p.Kind = model.PoolBlacksmith })
+// A pool its provider does not count goes by CI-Plane's own count: without a
+// reading, and without one left from before.
+func TestUsageThatIsNotCounted(t *testing.T) {
+	r := newPoolRig(t)
+	p := r.pool("GitHub", 1)
+	r.world.SetUsage(p.ID, model.PoolUsage{Minutes: 5000}, nil)
 	r.pass(3)
-	if n := r.world.Reads(p.ID); n != 0 {
-		t.Fatalf("read %d times", n)
+	if got := r.poolRow(p.ID).Usage; got.Minutes != 5000 {
+		t.Fatalf("usage: %+v", got)
+	}
+	r.world.SetUsage(p.ID, model.PoolUsage{}, provider.ErrNotCounted)
+	r.advance(16 * 60)
+	r.pass(3)
+	if got := r.poolRow(p.ID).Usage; !got.None() {
+		t.Fatalf("not counted any more: %+v", got)
+	}
+	before := r.world.Reads(p.ID)
+	r.advance(5 * 60)
+	r.pass(3)
+	if n := r.world.Reads(p.ID); n != before {
+		t.Fatalf("asked again and again: %d times", n)
+	}
+	// Nor does a provider that cannot be asked at all keep a pool from
+	// working.
+	r.eng.Providers = provider.NewRegistry(&uncounted{r.github()})
+	id := r.queue("acme/api", 1)
+	r.run(10)
+	if j := r.job(id); j.State != model.JobCompleted {
+		t.Fatalf("job: %s %q", j.State, j.Reason)
 	}
 }
 
 // slowBilling holds the first reading until it is let go.
 type slowBilling struct {
+	*sim.Provider
 	started, release chan struct{}
 	calls            int
 	mu               sync.Mutex
 }
 
-func (b *slowBilling) PoolUsage(_ context.Context, p model.Pool, year int, month time.Month) (model.PoolUsage, error) {
+func (b *slowBilling) Usage(context.Context, model.Pool, int, time.Month) (model.PoolUsage, error) {
 	b.mu.Lock()
 	b.calls++
 	first := b.calls == 1
@@ -886,8 +943,8 @@ func (b *slowBilling) PoolUsage(_ context.Context, p model.Pool, year int, month
 
 func TestAReadingThatBeganBeforeANewTokenIsDropped(t *testing.T) {
 	r := newPoolRig(t)
-	b := &slowBilling{started: make(chan struct{}), release: make(chan struct{})}
-	r.eng.Billing = b
+	b := &slowBilling{Provider: r.github(), started: make(chan struct{}), release: make(chan struct{})}
+	r.eng.Providers = provider.NewRegistry(b)
 	p := r.pool("GitHub", 1, func(p *model.Pool) { p.BudgetKind, p.BudgetUSD = model.BudgetDollars, 5 })
 	must(t, r.st.Tx(func(tx *store.Tx) error {
 		q, err := tx.Pool(p.ID)
@@ -930,19 +987,8 @@ func TestAReadingThatBeganBeforeANewTokenIsDropped(t *testing.T) {
 	}
 }
 
-func TestPoolsThatShareARepositoryCountTheirMinutesThemselves(t *testing.T) {
-	r := billingRig(t)
-	a := r.pool("Small", 1)
-	b := r.pool("Large", 1)
-	r.world.SetUsage(a.ID, model.PoolUsage{Minutes: 5000}, nil)
-	r.pass(3)
-	if r.world.Reads(a.ID)+r.world.Reads(b.ID) != 0 {
-		t.Fatal("the billing of a shared repository was read for a budget of minutes")
-	}
-}
-
 func TestDollarsPriceMinutesGitHubDoesNotShowWithTheLastKnownPrice(t *testing.T) {
-	r := billingRig(t)
+	r := newPoolRig(t)
 	p := r.pool("GitHub", 1, func(p *model.Pool) { p.BudgetKind, p.BudgetUSD = model.BudgetDollars, 1 })
 	r.world.SetUsage(p.ID, model.PoolUsage{Minutes: 100, GrossUSD: 50, NetUSD: 0}, nil) // $0.50 a minute
 	r.pass(2)
@@ -958,14 +1004,14 @@ func TestDollarsPriceMinutesGitHubDoesNotShowWithTheLastKnownPrice(t *testing.T)
 	}
 	c := r.queue("acme/api", 1)
 	r.pass(2)
-	if j := r.job(c); j.State != model.JobQueued || !strings.Contains(j.Reason, "has cost $1.50 of its $1 this month") {
+	if j := r.job(c); j.State != model.JobQueued || !strings.Contains(j.Reason, "has used $1.50 of its $1 this month") {
 		t.Fatalf("priced at the last known price: %s %q", j.State, j.Reason)
 	}
 }
 
 func TestIncludedMinutesAreTheLimitUnderABudgetOfNothing(t *testing.T) {
-	r := billingRig(t)
-	p := r.pool("GitHub", 1, func(p *model.Pool) { p.BudgetKind, p.Enterprise = model.BudgetGitHub, "acme-inc" })
+	r := newPoolRig(t)
+	p := r.pool("GitHub", 1, func(p *model.Pool) { p.BudgetKind = model.BudgetGitHub })
 	budget := []model.GitHubBudget{{Scope: "organization", Entity: "Acme Labs", SKU: "actions", AmountUSD: 0, Stop: true}}
 	r.world.SetUsage(p.ID, model.PoolUsage{Minutes: 30000, Plan: "enterprise", IncludedMin: 50000, IncludedUsedMin: 49998, Budgets: budget}, nil)
 	a := r.queue("acme/api", 30) // three minutes: over the 50,000
@@ -973,7 +1019,7 @@ func TestIncludedMinutesAreTheLimitUnderABudgetOfNothing(t *testing.T) {
 	if j := r.job(a); j.State != model.JobCompleted {
 		t.Fatalf("with included minutes left: %s %q", j.State, j.Reason)
 	}
-	if got := r.poolRow(p.ID); engine.IncludedLimit(got, r.clock.Load()) != 50000 {
+	if got := r.poolRow(p.ID); engine.PlanLimit(got, r.count(p.ID)) != 50000 {
 		t.Fatalf("limit: %+v", got.Usage)
 	}
 	// GitHub does not show the pool's last minutes yet: CI-Plane adds its own.
@@ -1001,13 +1047,13 @@ func TestIncludedMinutesAreTheLimitUnderABudgetOfNothing(t *testing.T) {
 }
 
 func TestOnlyIncludedMinutesStopsAtThePlansMinutes(t *testing.T) {
-	r := billingRig(t)
+	r := newPoolRig(t)
 	p := r.pool("GitHub", 1, func(p *model.Pool) { p.BudgetKind = model.BudgetFree })
 	r.world.SetUsage(p.ID, model.PoolUsage{Minutes: 1500, Plan: "free", IncludedMin: 2000, IncludedUsedMin: 2000}, nil)
 	r.pass(2)
 	a := r.queue("acme/api", 1)
 	r.pass(2)
-	if j := r.job(a); j.State != model.JobQueued || !strings.Contains(j.Reason, "only uses included minutes, and the 2,000 of the plan of acme are used up this month") {
+	if j := r.job(a); j.State != model.JobQueued || !strings.Contains(j.Reason, "only uses included minutes, and the 2,000 of the plan are used up this month") {
 		t.Fatalf("plan's minutes used up: %s %q", j.State, j.Reason)
 	}
 }
@@ -1035,60 +1081,64 @@ func (c *countingHosts) count() int {
 // circlePool adds a pool on CircleCI in the given tier.
 func (r *rig) circlePool(name string, tier int, change ...func(*model.Pool)) model.Pool {
 	return r.pool(name, tier, append([]func(*model.Pool){func(p *model.Pool) {
-		p.Kind, p.AccountID, p.Repo, p.Standard, p.Large, p.RunLimitMin = model.PoolCircleCI, 0, "", "large", "xlarge", 60
-		p.CircleCI = model.CircleCIPool{Project: "gh/acme/relay", OrgID: "o", ProjectID: "p"}
+		p.Kind, p.AccountID, p.Repo, p.Standard, p.Large, p.Plan = circleci.Kind, 0, "", "large", "xlarge", "free"
+		p.Config = map[string]string{"project": "gh/acme/relay"}
 	}}, change...)...)
 }
 
-// A pool on CircleCI starts its runners through CircleCI, the others
-// through the relay workflow; the job is the same on both.
-func TestPoolOnCircleCIStartsThroughCircleCI(t *testing.T) {
+// Each pool starts its runners through its own provider; the job is the same
+// everywhere.
+func TestEachPoolStartsThroughItsProvider(t *testing.T) {
 	r := newPoolRig(t)
-	relay := &countingHosts{Hosts: r.world}
-	circle := &countingHosts{Hosts: r.world}
-	r.eng.Relay, r.eng.CircleCI = relay, circle
-	p := r.circlePool("CircleCI", 1)
-	gh := r.pool("GitHub", 9)
-	id := r.queue("acme/api", 2)
-	r.run(10)
-	j := r.job(id)
-	if j.State != model.JobCompleted || j.Conclusion != "success" {
-		t.Fatalf("job: %s %s\n%s", j.State, j.Conclusion, r.timeline(id))
+	gh, circle, dep := &countingHosts{Hosts: r.world}, &countingHosts{Hosts: r.world}, &countingHosts{Hosts: r.world}
+	r.eng.Providers = provider.NewRegistry(over(r.github(), gh), over(r.circleci(), circle), over(r.depot(), dep))
+	pools := []struct {
+		pool    model.Pool
+		hosts   *countingHosts
+		machine string
+		through string
+	}{
+		{r.circlePool("CircleCI", 1), circle, "large", "through gh/acme/relay"},
+		{r.depotPool("Depot", 2), dep, "2x8", "through Depot"},
+		{r.pool("GitHub", 3), gh, "ubuntu-latest", "through acme/relay"},
 	}
-	if circle.count() != 1 || relay.count() != 0 {
-		t.Fatalf("starts: %d through CircleCI, %d through the relay", circle.count(), relay.count())
-	}
-	spec := circle.starts[0]
-	if spec.Pool != p.ID || spec.Machine != "large" || spec.GitHubHosted || spec.Repo != "" || spec.MemMB != 0 {
-		t.Fatalf("spec: %+v", spec)
-	}
-	if tl := r.timeline(id); !strings.Contains(tl, "Pool CircleCI chosen (tier 1") || !strings.Contains(tl, "large machine through the CircleCI project gh/acme/relay") {
-		t.Fatalf("timeline:\n%s", tl)
-	}
-	if x := r.runner(j.RunnerID); x.WorkerID != p.WorkerID() || x.State != model.RunnerRemoved || x.Failed {
-		t.Fatalf("runner: %+v", x)
-	}
-
-	// The next job goes to the relay once the pool on CircleCI is off.
-	off := r.poolRow(p.ID)
-	off.Enabled = false
-	must(t, r.st.Tx(func(tx *store.Tx) error { return tx.SavePool(off) }))
-	id = r.queue("acme/api", 2)
-	r.advance(200)
-	r.run(10)
-	if j := r.job(id); j.State != model.JobCompleted || relay.count() != 1 || r.runner(j.RunnerID).WorkerID != gh.WorkerID() {
-		t.Fatalf("job: %s, %d through the relay\n%s", j.State, relay.count(), r.timeline(id))
+	for i, p := range pools {
+		id := r.queue("acme/api", 2)
+		r.run(10)
+		j := r.job(id)
+		if j.State != model.JobCompleted || j.Conclusion != "success" {
+			t.Fatalf("%s: %s %s\n%s", p.pool.Name, j.State, j.Conclusion, r.timeline(id))
+		}
+		for k, o := range pools {
+			if want := map[bool]int{true: 1}[k <= i]; o.hosts.count() != want {
+				t.Fatalf("%s: %d starts on %s, want %d", p.pool.Name, o.hosts.count(), o.pool.Name, want)
+			}
+		}
+		if spec := p.hosts.starts[0]; spec.Pool != p.pool.ID || spec.Machine != p.machine || spec.MemMB != 0 {
+			t.Fatalf("%s: %+v", p.pool.Name, spec)
+		}
+		if tl := r.timeline(id); !strings.Contains(tl, "on a "+p.machine+" machine "+p.through) {
+			t.Fatalf("%s: timeline:\n%s", p.pool.Name, tl)
+		}
+		if x := r.runner(j.RunnerID); x.WorkerID != p.pool.WorkerID() || x.State != model.RunnerRemoved || x.Failed {
+			t.Fatalf("%s: runner %+v", p.pool.Name, x)
+		}
+		// The next job goes on to the next pool.
+		off := r.poolRow(p.pool.ID)
+		off.Enabled = false
+		must(t, r.st.Tx(func(tx *store.Tx) error { return tx.SavePool(off) }))
 	}
 }
 
-// Without CircleCI here, a pool on CircleCI takes no jobs.
-func TestPoolOnCircleCIWithoutCircleCI(t *testing.T) {
+// A pool whose provider is not here takes no jobs, and says why.
+func TestPoolWithoutItsProvider(t *testing.T) {
 	r := newPoolRig(t)
-	r.circlePool("CircleCI", 1)
+	r.eng.Providers = provider.NewRegistry(r.github())
+	r.depotPool("Depot", 1)
 	id := r.queue("acme/api", 2)
 	r.pass(3)
-	if j := r.job(id); j.State != model.JobQueued {
-		t.Fatalf("job: %s\n%s", j.State, r.timeline(id))
+	if j := r.job(id); j.State != model.JobQueued || !strings.Contains(j.Reason, "Depot cannot be used: the provider of this pool is not available here") {
+		t.Fatalf("job: %s %q\n%s", j.State, j.Reason, r.timeline(id))
 	}
 }
 
@@ -1096,7 +1146,6 @@ func TestPoolOnCircleCIWithoutCircleCI(t *testing.T) {
 // the runner a little earlier, as a job that ran too long.
 func TestJobOnCircleCIEndsBeforeThePlanDoes(t *testing.T) {
 	r := newPoolRig(t)
-	r.eng.CircleCI = r.world
 	r.circlePool("CircleCI", 1)
 	r.settings(func(s *model.Settings) { s.JobTimeoutSec = 24 * 3600 })
 	id := r.queue("acme/api", 1_000_000)
@@ -1128,7 +1177,7 @@ type onlyHosts struct {
 
 func (o *onlyHosts) List(ctx context.Context, w model.Worker) ([]engine.Container, error) {
 	if o.down {
-		return nil, fmt.Errorf("%w: GitHub is down", engine.ErrPassing)
+		return nil, fmt.Errorf("%w: GitHub is down", provider.ErrPassing)
 	}
 	list, err := o.Hosts.List(ctx, w)
 	var out []engine.Container
@@ -1140,27 +1189,33 @@ func (o *onlyHosts) List(ctx context.Context, w model.Worker) ([]engine.Containe
 	return out, err
 }
 
-// One provider that cannot be asked does not make its runners look gone,
-// nor keep the runners of the other from being watched.
+// One provider that cannot be asked does not make its runners look gone, nor
+// keep the runners of the others from being watched.
 func TestPoolProviderDownKeepsItsRunners(t *testing.T) {
 	r := newPoolRig(t)
-	relay := &onlyHosts{Hosts: r.world, part: "-github-"}
-	r.eng.Relay, r.eng.CircleCI = relay, &onlyHosts{Hosts: r.world, part: "-circleci-"}
-	r.pool("GitHub", 1)
+	down := &onlyHosts{Hosts: r.world, part: "-depot-"}
+	r.eng.Providers = provider.NewRegistry(over(r.github(), &onlyHosts{Hosts: r.world, part: "-github-"}), over(r.depot(), down))
 	r.settings(func(s *model.Settings) { s.JobTimeoutSec = 24 * 3600 })
-	id := r.queue("acme/api", 1_000_000)
+	p := r.depotPool("Depot", 1, func(p *model.Pool) { p.Max = 1 })
+	q := r.pool("GitHub", 2)
+	a, b := r.queue("acme/api", 1_000_000), r.queue("acme/api", 1_000_000)
 	r.run(3)
-	j := r.job(id)
-	if j.State != model.JobRunning {
-		t.Fatalf("job: %s", j.State)
+	if x, y := r.job(a), r.job(b); x.State != model.JobRunning || y.State != model.JobRunning {
+		t.Fatalf("jobs: %s, %s", x.State, y.State)
 	}
-	relay.down = true
+	down.down = true
+	// GitHub pairs jobs and runners as it likes.
+	kept, gone := r.on(p)[0], r.on(q)[0]
+	r.world.Kill(gone.Name, 1)
 	for i := 0; i < 6; i++ {
 		r.advance(30)
 		r.pass(2)
 	}
-	if x := r.runner(j.RunnerID); x.State != model.RunnerBusy {
-		t.Fatalf("judged gone while GitHub could not be asked: %s %q", x.State, x.Error)
+	if x := r.runner(kept.ID); x.State != model.RunnerBusy || r.job(x.JobID).Rerun != "" {
+		t.Fatalf("judged gone while its provider could not be asked: %s %q", x.State, x.Error)
+	}
+	if j := r.job(gone.JobID); j.Rerun != model.RerunLost {
+		t.Fatalf("the runner of the other provider is not watched: %s %q", j.State, j.Rerun)
 	}
 }
 
@@ -1168,7 +1223,6 @@ func TestPoolProviderDownKeepsItsRunners(t *testing.T) {
 // and counts the runners that ran since at the rate CircleCI charged.
 func TestBudgetInCreditsFollowsCircleCI(t *testing.T) {
 	r := newPoolRig(t)
-	r.eng.CircleCI, r.eng.CircleCIBilling = r.world, r.world
 	p := r.circlePool("CircleCI", 1, func(p *model.Pool) { p.BudgetKind, p.BudgetCredits = model.BudgetCredits, 310 })
 	// 250 credits in 25 minutes: 10 a minute.
 	r.world.SetUsage(p.ID, model.PoolUsage{Credits: 250, Minutes: 25}, nil)
@@ -1181,7 +1235,7 @@ func TestBudgetInCreditsFollowsCircleCI(t *testing.T) {
 	if got.Usage.At == 0 || got.Usage.Credits != 250 || got.Usage.CreditRate != 10 || got.Usage.OwnSec != 0 {
 		t.Fatalf("usage stored: %+v", got.Usage)
 	}
-	used := engine.PoolCredits(got, nil, r.clock.Load())
+	used := r.count(p.ID).Credits
 	if used != 300 {
 		t.Fatalf("credits: %v (used %d s)", used, got.UsedSec)
 	}
@@ -1193,7 +1247,7 @@ func TestBudgetInCreditsFollowsCircleCI(t *testing.T) {
 	// Now over it, by CI-Plane's own count, before CircleCI shows it.
 	c := r.queue("acme/api", 1)
 	r.pass(2)
-	if j := r.job(c); j.State != model.JobQueued || !strings.Contains(j.Reason, "of its 310 credits of CircleCI this month") {
+	if j := r.job(c); j.State != model.JobQueued || !strings.Contains(j.Reason, "of its 310 credits this month") {
 		t.Fatalf("over the budget: %s %q", j.State, j.Reason)
 	}
 
@@ -1203,7 +1257,7 @@ func TestBudgetInCreditsFollowsCircleCI(t *testing.T) {
 	r.advance(16 * 60)
 	r.pass(2)
 	got = r.poolRow(p.ID)
-	if used := engine.PoolCredits(got, nil, r.clock.Load()); used != 280 {
+	if used := r.count(p.ID).Credits; used != 280 {
 		t.Fatalf("credits after the reading: %v (%+v)", used, got.Usage)
 	}
 	r.run(20)
@@ -1215,71 +1269,8 @@ func TestBudgetInCreditsFollowsCircleCI(t *testing.T) {
 // depotPool adds a pool on Depot in the given tier.
 func (r *rig) depotPool(name string, tier int, change ...func(*model.Pool)) model.Pool {
 	return r.pool(name, tier, append([]func(*model.Pool){func(p *model.Pool) {
-		p.Kind, p.AccountID, p.Repo, p.Standard, p.Large = model.PoolDepot, 0, "", "2x8", "8x32"
-		p.Depot = model.DepotPool{AccountID: 1, Plan: model.DepotStartup}
+		p.Kind, p.AccountID, p.Repo, p.Standard, p.Large, p.ConnectionID, p.Plan = depot.Kind, 0, "", "2x8", "8x32", 1, "startup"
 	}}, change...)...)
-}
-
-// A pool on Depot starts its runners through Depot, next to the pools of
-// the other providers.
-func TestPoolOnDepotStartsThroughDepot(t *testing.T) {
-	r := newPoolRig(t)
-	relay, circle, depot := &countingHosts{Hosts: r.world}, &countingHosts{Hosts: r.world}, &countingHosts{Hosts: r.world}
-	r.eng.Relay, r.eng.CircleCI, r.eng.Depot = relay, circle, depot
-	p := r.depotPool("Depot", 1)
-	r.circlePool("CircleCI", 8)
-	r.pool("GitHub", 9)
-	id := r.queue("acme/api", 2)
-	r.run(10)
-	j := r.job(id)
-	if j.State != model.JobCompleted || j.Conclusion != "success" {
-		t.Fatalf("job: %s %s\n%s", j.State, j.Conclusion, r.timeline(id))
-	}
-	if depot.count() != 1 || circle.count() != 0 || relay.count() != 0 {
-		t.Fatalf("starts: %d on Depot, %d on CircleCI, %d through the relay", depot.count(), circle.count(), relay.count())
-	}
-	if spec := depot.starts[0]; spec.Pool != p.ID || spec.Machine != "2x8" || spec.GitHubHosted || spec.MemMB != 0 {
-		t.Fatalf("spec: %+v", spec)
-	}
-	if tl := r.timeline(id); !strings.Contains(tl, "on a 2x8 machine through Depot") {
-		t.Fatalf("timeline:\n%s", tl)
-	}
-}
-
-// Without Depot here, a pool on Depot takes no jobs, even if it is the
-// only provider there could be.
-func TestPoolOnDepotWithoutDepot(t *testing.T) {
-	r := newPoolRig(t)
-	r.depotPool("Depot", 1)
-	id := r.queue("acme/api", 2)
-	r.pass(3)
-	if j := r.job(id); j.State != model.JobQueued {
-		t.Fatalf("job: %s\n%s", j.State, r.timeline(id))
-	}
-}
-
-// Depot that cannot be asked does not make its runners look gone while the
-// other providers answer.
-func TestDepotDownKeepsItsRunners(t *testing.T) {
-	r := newPoolRig(t)
-	depot := &onlyHosts{Hosts: r.world, part: "-depot-"}
-	r.eng.Relay, r.eng.Depot = &onlyHosts{Hosts: r.world, part: "-github-"}, depot
-	r.depotPool("Depot", 1)
-	r.settings(func(s *model.Settings) { s.JobTimeoutSec = 24 * 3600 })
-	id := r.queue("acme/api", 1_000_000)
-	r.run(3)
-	j := r.job(id)
-	if j.State != model.JobRunning {
-		t.Fatalf("job: %s", j.State)
-	}
-	depot.down = true
-	for i := 0; i < 6; i++ {
-		r.advance(30)
-		r.pass(2)
-	}
-	if x := r.runner(j.RunnerID); x.State != model.RunnerBusy {
-		t.Fatalf("judged gone while Depot could not be asked: %s %q", x.State, x.Error)
-	}
 }
 
 // Only the included minutes: the pool follows the sandbox minutes of the
@@ -1287,7 +1278,6 @@ func TestDepotDownKeepsItsRunners(t *testing.T) {
 // last reading, larger machines at their rate.
 func TestBudgetOfIncludedMinutesOnDepot(t *testing.T) {
 	r := newPoolRig(t)
-	r.eng.Depot, r.eng.DepotBilling = r.world, r.world
 	p := r.depotPool("Depot", 1, func(p *model.Pool) { p.BudgetKind = model.BudgetFree })
 	// 19,990 of 20,000, by other sandboxes of the organisation too.
 	r.world.SetUsage(p.ID, model.PoolUsage{IncludedMin: 20000, IncludedUsedMin: 19990}, nil)
@@ -1298,7 +1288,7 @@ func TestBudgetOfIncludedMinutesOnDepot(t *testing.T) {
 	}
 	got := r.poolRow(p.ID)
 	// Two started minutes, at the rate of the larger machine (8 CPUs: 4).
-	if used := engine.PoolIncluded(got, nil, nil, r.clock.Load()); used != 19990+float64(got.UsedSec)/60*4 {
+	if used := r.count(p.ID).Included; used != 19990+float64(got.UsedSec)/60*4 {
 		t.Fatalf("included minutes used: %v (%d s of its own)", used, got.UsedSec)
 	}
 	b := r.queue("acme/api", 12)
@@ -1306,7 +1296,7 @@ func TestBudgetOfIncludedMinutesOnDepot(t *testing.T) {
 	_ = b
 	c := r.queue("acme/api", 1)
 	r.pass(2)
-	if j := r.job(c); j.State != model.JobQueued || !strings.Contains(j.Reason, "the 20,000 sandbox minutes of the plan on Depot are used up") {
+	if j := r.job(c); j.State != model.JobQueued || !strings.Contains(j.Reason, "the 20,000 of the plan are used up") {
 		t.Fatalf("over the budget: %s %q", j.State, j.Reason)
 	}
 	// A new billing period on Depot.
@@ -1321,7 +1311,6 @@ func TestBudgetOfIncludedMinutesOnDepot(t *testing.T) {
 // A budget in dollars on Depot is what the sandboxes cost beyond the plan.
 func TestBudgetInDollarsOnDepot(t *testing.T) {
 	r := newPoolRig(t)
-	r.eng.Depot, r.eng.DepotBilling = r.world, r.world
 	p := r.depotPool("Depot", 1, func(p *model.Pool) { p.BudgetKind, p.BudgetUSD = model.BudgetDollars, 6 })
 	r.world.SetUsage(p.ID, model.PoolUsage{IncludedMin: 20000, IncludedUsedMin: 20500}, nil)
 	a := r.queue("acme/api", 1)
@@ -1332,12 +1321,12 @@ func TestBudgetInDollarsOnDepot(t *testing.T) {
 	r.world.SetUsage(p.ID, model.PoolUsage{IncludedMin: 20000, IncludedUsedMin: 21000}, nil)
 	r.advance(16 * 60)
 	r.pass(2)
-	if got := engine.PoolSpent(r.poolRow(p.ID), nil, nil, r.clock.Load()); got != 6 {
+	if got := r.count(p.ID).USD; got != 6 {
 		t.Fatalf("spent: %v", got)
 	}
 	b := r.queue("acme/api", 1)
 	r.pass(2)
-	if j := r.job(b); j.State != model.JobQueued || !strings.Contains(j.Reason, "have cost $6 beyond the plan, and the budget of Depot is $6") {
+	if j := r.job(b); j.State != model.JobQueued || !strings.Contains(j.Reason, "Depot has used $6 of its $6 this month") {
 		t.Fatalf("over the budget: %s %q", j.State, j.Reason)
 	}
 	// Without a reading its budget rests on nothing: it waits.
@@ -1346,35 +1335,6 @@ func TestBudgetInDollarsOnDepot(t *testing.T) {
 	r.pass(3)
 	if j := r.job(b); !strings.Contains(j.Reason, "waits for its usage from Depot") {
 		t.Fatalf("without a reading: %q", j.Reason)
-	}
-}
-
-// Pools of one organisation on Depot share the minutes of its plan: what the
-// runners of one used since the last reading counts for the other too.
-func TestPoolsOfOneOrganisationOnDepotShareItsMinutes(t *testing.T) {
-	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC).UnixMilli()
-	pool := func(id, account, used int64) model.Pool {
-		return model.Pool{ID: id, Name: "Depot", Kind: model.PoolDepot, Standard: "2x8", Large: "4x16", BudgetKind: model.BudgetFree,
-			Depot: model.DepotPool{AccountID: account, Plan: "startup"}, Month: "2026-12", UsedSec: used,
-			Usage: model.PoolUsage{Month: "2026-12", At: now - 60_000, IncludedMin: 20000, IncludedUsedMin: 19980}}
-	}
-	a, b, other := pool(1, 1, 0), pool(2, 1, 300), pool(3, 2, 6000)
-	runners := []model.Runner{{WorkerID: b.WorkerID(), State: model.RunnerBusy, Size: model.SizeStandard, OnlineAt: now - 6*60_000}}
-	pools := []model.Pool{a, b, other}
-	// 5 ended minutes at 4 CPUs are 10 of the plan, and 6 run on 2 CPUs.
-	if got := engine.PoolIncluded(a, pools, runners, now); got != 19996 {
-		t.Fatalf("used: %v", got)
-	}
-	if why := engine.PoolBudget(a, pools, runners, now); why != "" {
-		t.Fatal(why)
-	}
-	if why := engine.PoolBudget(a, pools, runners, now+4*60_000); !strings.Contains(why, "are used up") {
-		t.Fatalf("not used up: %q", why)
-	}
-	// What the reading had already counted is not counted again.
-	a.Usage.OwnSec = 600
-	if got := engine.PoolIncluded(a, pools, runners, now); got != 19986 {
-		t.Fatalf("used after the reading: %v", got)
 	}
 }
 
@@ -1410,7 +1370,7 @@ func TestWorkersAndPoolsOfATierTakeTurns(t *testing.T) {
 	for range 8 {
 		r.advance(1)
 		r.boot()
-		r.eng.Relay = r.world
+		r.eng.Providers = provider.NewRegistry(r.github())
 		r.queue("acme/api", 10_000)
 		r.pass(1)
 	}

@@ -19,6 +19,8 @@ import (
 
 	"github.com/saschazesiger/CI-Plane/internal/engine"
 	"github.com/saschazesiger/CI-Plane/internal/model"
+	"github.com/saschazesiger/CI-Plane/internal/provider"
+	"github.com/saschazesiger/CI-Plane/internal/secret"
 	"github.com/saschazesiger/CI-Plane/internal/sim"
 	"github.com/saschazesiger/CI-Plane/internal/store"
 )
@@ -145,7 +147,9 @@ type rig struct {
 	srv     *Server
 	local   http.Handler
 	tunnel  *cloudflare.Demo
-	relay   Relay
+	box     *secret.Box
+	hosted  *fakeProvider // runs pools from repositories
+	cloud   *fakeProvider // runs pools with a token
 	hooks   []string
 	workers *fakeWorkers
 	gh      *fakeGitHub
@@ -179,37 +183,25 @@ func newRigOn(t *testing.T, st *store.Store, demo bool, reset string) *rig {
 		r.hooks = append(r.hooks, req.Method+" "+req.URL.Path)
 		w.WriteHeader(http.StatusAccepted)
 	})
-	relay := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if r.relay == nil {
-			http.Error(w, "no relay", http.StatusServiceUnavailable)
-			return
-		}
-		r.relay.ServeHTTP(w, req)
-	})
+	r.hosted, r.cloud = hostedProvider(), cloudProvider()
+	providers := provider.NewRegistry(r.hosted, r.cloud)
+	if r.box, err = secret.New(key); err != nil {
+		t.Fatal(err)
+	}
 	r.app, err = server.New(server.Config{
 		Name: "CI-Plane", Slug: "ci-plane", Version: "test", DataDir: t.TempDir(), AdminPassword: reset, Open: demo,
-		Bypass:      map[string]http.Handler{"/webhook": Webhooks(webhook, relayFunc(relay), nil)},
+		Bypass:      map[string]http.Handler{"/webhook": Webhooks(webhook, providers)},
 		BypassLabel: "webhook",
 		KV:          store.ServerKV{St: st}, Sealer: box, Tunnel: r.tunnel, Logf: t.Logf,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.srv = New(Deps{App: r.app, Store: st, Engine: engine.New(st, world, world), Workers: r.workers, GitHub: r.gh,
+	r.srv = New(Deps{App: r.app, Store: st, Engine: engine.New(st, world, world), Workers: r.workers, GitHub: r.gh, Providers: providers, Box: r.box,
 		Version: "test", Demo: demo, Logf: t.Logf})
 	t.Cleanup(r.srv.Close)
 	r.local = r.app.Handler()
 	return r
-}
-
-// relayFunc makes a handler a Relay for Webhooks.
-type relayFunc http.HandlerFunc
-
-func (f relayFunc) ServeHTTP(w http.ResponseWriter, r *http.Request) { f(w, r) }
-func (relayFunc) Check(context.Context, int64, string) RelayCheck    { return RelayCheck{} }
-func (relayFunc) Workflow() string                                   { return "" }
-func (relayFunc) WriteFile(context.Context, int64, string, string, string, string, func(string) bool) error {
-	return nil
 }
 
 // seedTunnel shows a tunnel that is set up, as after the server's setup.

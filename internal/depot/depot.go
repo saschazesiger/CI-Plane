@@ -1,5 +1,5 @@
-// Package depot runs runners of CI-Plane in sandboxes of Depot: the pools of
-// kind model.PoolDepot. A sandbox is a machine of its own (a microVM) that
+// Package depot runs runners of CI-Plane in sandboxes of Depot. It is a
+// provider of pools (package provider); about.go describes it. A sandbox is a machine of its own (a microVM) that
 // Depot's API hands out. Starting a runner creates one under the runner's
 // name and runs the script in it that starts the runner's containers, the
 // same as on a worker. GitHub then gives the job
@@ -20,9 +20,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/saschazesiger/CI-Plane/internal/api"
-	"github.com/saschazesiger/CI-Plane/internal/engine"
 	"github.com/saschazesiger/CI-Plane/internal/model"
+	"github.com/saschazesiger/CI-Plane/internal/provider"
 	"github.com/saschazesiger/CI-Plane/internal/secret"
 	"github.com/saschazesiger/CI-Plane/internal/store"
 )
@@ -31,12 +30,6 @@ import (
 //
 //go:embed run.sh
 var runScript string
-
-var (
-	_ engine.Hosts   = (*Service)(nil)
-	_ engine.Billing = (*Service)(nil)
-	_ api.Depot      = (*Service)(nil)
-)
 
 const (
 	// resultPath is where the script of a runner says that it runs, and then
@@ -69,7 +62,7 @@ type Service struct {
 	// Script returns the shell script that starts the containers of a
 	// runner, the same one a worker gets. It reads the runner's
 	// configuration as the first line of its input.
-	Script func(engine.RunnerSpec) string
+	Script func(provider.RunnerSpec) string
 
 	st   *store.Store
 	box  *secret.Box
@@ -100,10 +93,10 @@ func pendingName(runner string) string { return "depot:runner:" + runner }
 // created until it is removed. The runner's configuration is not in it: a
 // start that was interrupted registers the runner anew.
 type pending struct {
-	At        int64  `json:"at"` // when the sandbox was created, Unix ms
-	AccountID int64  `json:"accountId"`
-	SandboxID string `json:"sandboxId"` // empty until Depot said it
-	Command   string `json:"command"`   // the runner's script, as Depot names it
+	At           int64  `json:"at"`           // when the sandbox was created, Unix ms
+	ConnectionID int64  `json:"connectionId"` // whose token created it
+	SandboxID    string `json:"sandboxId"`    // empty until Depot said it
+	Command      string `json:"command"`      // the runner's script, as Depot names it
 	// Launching is stored just before the runner's script is started, and
 	// Started once Depot has said that it runs.
 	Launching bool `json:"launching"`
@@ -125,30 +118,14 @@ func (s *Service) drop(name string) error {
 	return s.st.Tx(func(tx *store.Tx) error { return tx.Delete(pendingName(name)) })
 }
 
-// errNoToken says that an organisation on Depot is not connected any more.
-var errNoToken = errors.New("no organisation on Depot is connected: enter an API token of the organisation on the Pools page")
-
-// token is the API token of an organisation on Depot.
-func (s *Service) token(accountID int64) (string, error) {
-	var tok []byte
-	err := s.st.View(func(tx *store.Tx) error {
-		var err error
-		tok, err = s.box.Get(tx, api.DepotTokenName(accountID))
-		return err
-	})
-	if errors.Is(err, store.ErrNotFound) || err == nil && len(tok) == 0 {
-		return "", errNoToken
-	}
-	if err != nil {
-		return "", fmt.Errorf("the token of Depot cannot be read: %w", err)
-	}
-	return string(tok), nil
+func (s *Service) token(connection int64) (string, error) {
+	return provider.Token(s.st, s.box, connection)
 }
 
-// Start implements engine.Hosts: it creates a sandbox for the runner and
+// Start implements provider.Hosts: it creates a sandbox for the runner and
 // starts the runner in it. A sandbox left of an earlier start under the same
 // name is ended first, so it can be repeated.
-func (s *Service) Start(ctx context.Context, w model.Worker, spec engine.RunnerSpec) error {
+func (s *Service) Start(ctx context.Context, w model.Worker, spec provider.RunnerSpec) error {
 	var pool model.Pool
 	if err := s.st.View(func(tx *store.Tx) error {
 		var err error
@@ -157,14 +134,14 @@ func (s *Service) Start(ctx context.Context, w model.Worker, spec engine.RunnerS
 	}); err != nil {
 		return fmt.Errorf("the pool of the runner is gone: %w", err)
 	}
-	machine, ok := model.ParseDepotMachine(spec.Machine)
+	m, ok := parseMachine(spec.Machine)
 	if !ok {
 		return errors.New("the pool has no sandbox size for a job of this size; enter one on the Pools page, like 2x8")
 	}
 	if s.Script == nil {
 		return errors.New("runners on Depot are not available here")
 	}
-	token, err := s.token(pool.Depot.AccountID)
+	token, err := s.token(pool.ConnectionID)
 	if err != nil {
 		return err
 	}
@@ -181,11 +158,11 @@ func (s *Service) Start(ctx context.Context, w model.Worker, spec engine.RunnerS
 	}
 	// The intent first: the sandbox may exist although its answer is lost.
 	// It is found by its name then.
-	p := pending{At: s.now().UnixMilli(), AccountID: pool.Depot.AccountID}
+	p := pending{At: s.now().UnixMilli(), ConnectionID: pool.ConnectionID}
 	if err := s.savePending(spec.Name, p); err != nil {
 		return err
 	}
-	if err := s.start(ctx, token, pool, machine, spec, p); err != nil {
+	if err := s.start(ctx, token, m, spec, p); err != nil {
 		// A sandbox that runs no runner costs money until it ends by
 		// itself. If it cannot be ended now, the engine removes the runner
 		// and with it what is left here.
@@ -199,13 +176,13 @@ func (s *Service) Start(ctx context.Context, w model.Worker, spec engine.RunnerS
 		}
 		return passing(err)
 	}
-	s.logf("depot: the runner %s started in a sandbox with %d CPUs and %d GB", spec.Name, machine.CPUs, machine.MemGB)
+	s.logf("depot: the runner %s started in a sandbox with %d CPUs and %d GB", spec.Name, m.CPUs, m.MemGB)
 	return nil
 }
 
 // start creates the sandbox of a runner, waits until it has booted, and
 // starts the runner in it.
-func (s *Service) start(ctx context.Context, token string, pool model.Pool, m model.DepotMachine, spec engine.RunnerSpec, p pending) error {
+func (s *Service) start(ctx context.Context, token string, m machine, spec provider.RunnerSpec, p pending) error {
 	arch := "ARCHITECTURE_AMD64"
 	if m.ARM {
 		arch = "ARCHITECTURE_ARM64"
@@ -223,7 +200,7 @@ func (s *Service) start(ctx context.Context, token string, pool model.Pool, m mo
 		"disableTailnet":    true,
 		"disableDepotCache": true,
 	}, &out); err != nil {
-		if codeOf(err) != "" && !errors.Is(passing(err), engine.ErrPassing) {
+		if codeOf(err) != "" && !errors.Is(passing(err), provider.ErrPassing) {
 			// Refused: there is nothing to look for.
 			if err := s.drop(spec.Name); err != nil {
 				return err
@@ -244,7 +221,7 @@ func (s *Service) start(ctx context.Context, token string, pool model.Pool, m mo
 	// From here on the sandbox may run a job: it lives as long as a job may
 	// take, and the intent says that the runner may be there although the
 	// answer is lost.
-	if err := s.call(ctx, token, sandboxes+"SetSandboxTimeout", map[string]any{"sandbox": ref{p.SandboxID}, "timeoutMinutes": pool.RunLimit()}, nil); err != nil {
+	if err := s.call(ctx, token, sandboxes+"SetSandboxTimeout", map[string]any{"sandbox": ref{p.SandboxID}, "timeoutMinutes": runLimitMin}, nil); err != nil {
 		return fmt.Errorf("the sandbox could not be kept for as long as a job may take: %w", err)
 	}
 	p.Launching = true
@@ -292,7 +269,7 @@ func (s *Service) booted(ctx context.Context, token string, b sandbox) error {
 	}
 }
 
-// Remove implements engine.Hosts: the sandbox of the runner is ended if it
+// Remove implements provider.Hosts: the sandbox of the runner is ended if it
 // still runs, and the runner is forgotten. A runner CI-Plane did not start
 // on Depot is none of its business here.
 func (s *Service) Remove(ctx context.Context, _ model.Worker, name string) error {
@@ -300,8 +277,8 @@ func (s *Service) Remove(ctx context.Context, _ model.Worker, name string) error
 	if !ok {
 		return nil
 	}
-	token, err := s.token(p.AccountID)
-	if errors.Is(err, errNoToken) {
+	token, err := s.token(p.ConnectionID)
+	if errors.Is(err, provider.ErrNoToken) {
 		// Nothing can be ended without a token. The registration is gone,
 		// so the sandbox has no runner to run and ends by itself.
 		return s.drop(name)
@@ -319,7 +296,7 @@ func (s *Service) Remove(ctx context.Context, _ model.Worker, name string) error
 		if len(ids) == 0 && s.now().Sub(time.UnixMilli(p.At)) < recent {
 			// Depot did not answer whether it creates one: it may still
 			// appear.
-			return passingErr{errors.New("Depot did not say whether it created a sandbox for the runner; CI-Plane looks again")}
+			return provider.Passing(errors.New("Depot did not say whether it created a sandbox for the runner; CI-Plane looks again"))
 		}
 	}
 	for _, id := range ids {
@@ -345,11 +322,11 @@ func (s *Service) byName(ctx context.Context, token, name string, p pending) ([]
 	return ids, nil
 }
 
-// List implements engine.Hosts: the sandboxes of the runners CI-Plane
+// List implements provider.Hosts: the sandboxes of the runners CI-Plane
 // started on Depot, as the runners they run. An organisation that cannot be
 // asked has its runners count as running: none of them must be judged gone
 // because Depot does not answer.
-func (s *Service) List(ctx context.Context, _ model.Worker) ([]engine.Container, error) {
+func (s *Service) List(ctx context.Context, _ model.Worker) ([]provider.Container, error) {
 	type entry struct {
 		name string
 		p    pending
@@ -362,8 +339,8 @@ func (s *Service) List(ctx context.Context, _ model.Worker) ([]engine.Container,
 	}); err != nil {
 		return nil, err
 	}
-	byAccount := map[int64][]entry{}
-	out := []engine.Container{}
+	byConnection := map[int64][]entry{}
+	out := []provider.Container{}
 	for _, k := range keys {
 		name := strings.TrimPrefix(k, pendingName(""))
 		p, ok := s.pending(name)
@@ -375,16 +352,16 @@ func (s *Service) List(ctx context.Context, _ model.Worker) ([]engine.Container,
 		s.mu.Unlock()
 		switch {
 		case starting:
-			out = append(out, engine.Container{Runner: name, Running: true})
+			out = append(out, provider.Container{Runner: name, Running: true})
 		case !p.Launching:
 			// The start was interrupted: whatever sandbox there is runs no
 			// runner. Starting it again ends that one first.
-			out = append(out, engine.Container{Runner: name, ExitCode: 1})
+			out = append(out, provider.Container{Runner: name, ExitCode: 1})
 		default:
-			byAccount[p.AccountID] = append(byAccount[p.AccountID], entry{name, p})
+			byConnection[p.ConnectionID] = append(byConnection[p.ConnectionID], entry{name, p})
 		}
 	}
-	for id, entries := range byAccount {
+	for id, entries := range byConnection {
 		oldest := entries[0].p.At
 		for _, e := range entries {
 			oldest = min(oldest, e.p.At)
@@ -402,7 +379,7 @@ func (s *Service) List(ctx context.Context, _ model.Worker) ([]engine.Container,
 			have[b.ID] = b
 		}
 		for _, e := range entries {
-			c := engine.Container{Runner: e.name, Running: true}
+			c := provider.Container{Runner: e.name, Running: true}
 			b, ok := have[e.p.SandboxID]
 			switch {
 			case err != nil:
@@ -466,7 +443,7 @@ func (s *Service) gone(ctx context.Context, token, name string, p pending) (runn
 		return true, 0, ""
 	}
 	lines, err := s.output(ctx, token, p.SandboxID, p.Command)
-	if err != nil && errors.Is(passing(err), engine.ErrPassing) {
+	if err != nil && errors.Is(passing(err), provider.ErrPassing) {
 		s.logf("depot: read the logs of sandbox %s: %v", p.SandboxID, err)
 		return true, 0, ""
 	}
@@ -498,16 +475,17 @@ func verdict(name string, lines []string) (why string, code int, ok bool) {
 	return "", 0, false
 }
 
-// Status implements engine.Hosts. Nothing has to reach CI-Plane from
+// Status implements provider.Hosts. Nothing has to reach CI-Plane from
 // outside, so Depot is always there; whether a sandbox starts shows when it
 // is tried.
-func (s *Service) Status(int64) engine.WorkerStatus {
-	return engine.WorkerStatus{Connected: true, At: s.now().UnixMilli()}
+func (s *Service) Status(int64) provider.Status {
+	return provider.Status{Connected: true, At: s.now().UnixMilli()}
 }
 
-// Org implements api.Depot: the organisation on Depot a token belongs to.
-func (s *Service) Org(ctx context.Context, token string) (api.DepotAccount, error) {
-	var out api.DepotAccount
+// Connect implements provider.Connector: it returns the organisation on
+// Depot a token belongs to.
+func (s *Service) Connect(ctx context.Context, token string) (model.Connection, error) {
+	var out model.Connection
 	if err := s.may(ctx, token); err != nil {
 		return out, err
 	}
@@ -522,19 +500,19 @@ func (s *Service) Org(ctx context.Context, token string) (api.DepotAccount, erro
 		return out, fmt.Errorf("Depot could not say which organisation the token belongs to: %w", err)
 	}
 	for _, p := range list.Projects {
-		if out.OrgID != "" && out.OrgID != p.OrgID {
-			return api.DepotAccount{}, bad("This token reaches several organisations on Depot. Create one under Settings, API Tokens of the organisation, and enter it here")
+		if out.ExternalID != "" && out.ExternalID != p.OrgID {
+			return model.Connection{}, bad("This token reaches several organisations on Depot. Create one under Settings, API Tokens of the organisation, and enter it here")
 		}
-		out.OrgID = p.OrgID
+		out.ExternalID = p.OrgID
 	}
-	if out.OrgID == "" {
+	if out.ExternalID == "" {
 		return out, bad("Depot says which organisation a token belongs to only once it has a project. Create one on Depot under Projects, New project (it costs nothing while it is not used), and try again")
 	}
 	return out, nil
 }
 
 // bad is an error about a token.
-func bad(msg string) error { return api.FieldError{Field: "depotToken", Message: msg} }
+func bad(msg string) error { return provider.FieldError{Field: provider.FieldToken, Message: msg} }
 
 // may says what is wrong with a token for what CI-Plane does with it:
 // sandboxes, and reading the usage.
@@ -566,10 +544,10 @@ func (s *Service) page(ctx context.Context, token string) (n int, err error) {
 	return len(out.Sandboxes), err
 }
 
-// Check implements api.Depot: it says what keeps a pool from working.
-func (s *Service) Check(ctx context.Context, pool model.Pool) api.RelayCheck {
-	out := api.RelayCheck{Problems: []string{}}
-	token, err := s.token(pool.Depot.AccountID)
+// Check implements provider.Provider: it says what keeps a pool from working.
+func (s *Service) Check(ctx context.Context, pool model.Pool) provider.Check {
+	out := provider.Check{Problems: []string{}}
+	token, err := s.token(pool.ConnectionID)
 	if err == nil {
 		err = s.may(ctx, token)
 	}
@@ -604,12 +582,12 @@ func (s *Service) period(ctx context.Context, token string) (period, error) {
 	return out.period, nil
 }
 
-// PoolUsage implements engine.Billing: the sandbox minutes the pool's
+// Usage implements provider.Reader: the sandbox minutes the pool's
 // organisation used in Depot's current billing period, by its other
 // sandboxes and Depot CI too, next to those its plan includes.
-func (s *Service) PoolUsage(ctx context.Context, p model.Pool, year int, month time.Month) (model.PoolUsage, error) {
-	u := model.PoolUsage{Month: fmt.Sprintf("%04d-%02d", year, int(month)), Plan: p.Depot.Plan, IncludedMin: model.DepotIncluded(p.Depot.Plan)}
-	token, err := s.token(p.Depot.AccountID)
+func (s *Service) Usage(ctx context.Context, p model.Pool, year int, month time.Month) (model.PoolUsage, error) {
+	u := model.PoolUsage{Month: fmt.Sprintf("%04d-%02d", year, int(month)), Plan: p.Plan, IncludedMin: about.Plan(p.Plan).IncludedMin}
+	token, err := s.token(p.ConnectionID)
 	if err != nil {
 		return u, err
 	}

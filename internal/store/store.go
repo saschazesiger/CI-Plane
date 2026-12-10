@@ -85,6 +85,10 @@ CREATE TABLE IF NOT EXISTS pools (
   month TEXT NOT NULL DEFAULT '', used_sec INTEGER NOT NULL DEFAULT 0, fails INTEGER NOT NULL DEFAULT 0,
   paused_until INTEGER NOT NULL DEFAULT 0, pause_reason TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS connections (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, external_id TEXT NOT NULL, name TEXT NOT NULL DEFAULT '',
+  scopes TEXT NOT NULL DEFAULT '[]', created_at INTEGER NOT NULL, UNIQUE(kind, external_id)
+);
 CREATE TABLE IF NOT EXISTS runner_accounts (
   id INTEGER PRIMARY KEY, slug TEXT NOT NULL, owner TEXT NOT NULL, owner_type TEXT NOT NULL,
   html_url TEXT NOT NULL DEFAULT '', installation_id INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL
@@ -129,6 +133,9 @@ func Open(dir string) (*Store, error) {
 		{"pools", "circleci", "TEXT NOT NULL DEFAULT ''"},
 		{"pools", "depot", "TEXT NOT NULL DEFAULT ''"},
 		{"pools", "budget_credits", "INTEGER NOT NULL DEFAULT 0"},
+		{"pools", "connection_id", "INTEGER NOT NULL DEFAULT 0"},
+		{"pools", "plan", "TEXT NOT NULL DEFAULT ''"},
+		{"pools", "config", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		if err := addColumn(db, c.table, c.column, c.def); err != nil {
 			db.Close()
@@ -140,7 +147,12 @@ func Open(dir string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("upgrade the database: %w", err)
 	}
-	return &Store{db: db, now: Now}, nil
+	s := &Store{db: db, now: Now}
+	if err := s.Tx(migrateProviders); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("upgrade the pools: %w", err)
+	}
+	return s, nil
 }
 
 // addColumn adds a column unless the table has it.
@@ -601,25 +613,22 @@ func (t *Tx) DeleteWorker(id int64) error {
 
 // --- pools -----------------------------------------------------------------
 
-const poolCols = `id, name, kind, account_id, repo, tier, position, enabled, after_sec, max, standard, large, budget_min,
- month, used_sec, fails, paused_until, pause_reason, created_at, budget_kind, budget_usd, usage, enterprise, run_limit_min, circleci, budget_credits, depot`
+const poolCols = `id, name, kind, account_id, repo, connection_id, plan, config, tier, position, enabled, after_sec, max, standard, large,
+ budget_kind, budget_min, budget_usd, budget_credits, month, used_sec, fails, paused_until, pause_reason, created_at, usage`
 
 func scanPool(r interface{ Scan(...any) error }) (model.Pool, error) {
 	var p model.Pool
-	var usage, circle, depot string
-	err := r.Scan(&p.ID, &p.Name, &p.Kind, &p.AccountID, &p.Repo, &p.Tier, &p.Position, &p.Enabled, &p.AfterSec, &p.Max, &p.Standard, &p.Large,
-		&p.BudgetMin, &p.Month, &p.UsedSec, &p.Fails, &p.PausedUntil, &p.PauseReason, &p.CreatedAt, &p.BudgetKind, &p.BudgetUSD, &usage, &p.Enterprise,
-		&p.RunLimitMin, &circle, &p.BudgetCredits, &depot)
+	var config, usage string
+	err := r.Scan(&p.ID, &p.Name, &p.Kind, &p.AccountID, &p.Repo, &p.ConnectionID, &p.Plan, &config, &p.Tier, &p.Position, &p.Enabled, &p.AfterSec,
+		&p.Max, &p.Standard, &p.Large, &p.BudgetKind, &p.BudgetMin, &p.BudgetUSD, &p.BudgetCredits, &p.Month, &p.UsedSec, &p.Fails, &p.PausedUntil,
+		&p.PauseReason, &p.CreatedAt, &usage)
 	if err == nil && usage != "" {
 		// A reading that cannot be decoded is as good as none: the next
 		// one replaces it.
 		_ = json.Unmarshal([]byte(usage), &p.Usage)
 	}
-	if err == nil && circle != "" {
-		err = json.Unmarshal([]byte(circle), &p.CircleCI)
-	}
-	if err == nil && depot != "" {
-		err = json.Unmarshal([]byte(depot), &p.Depot)
+	if err == nil && config != "" {
+		err = json.Unmarshal([]byte(config), &p.Config)
 	}
 	return p, err
 }
@@ -633,22 +642,20 @@ func usageText(u model.PoolUsage) string {
 	return string(b)
 }
 
-// circleText is the CircleCI project of a pool as it is stored.
-func circleText(c model.CircleCIPool) string {
-	if c == (model.CircleCIPool{}) {
+// configText is the config of a pool as it is stored.
+func configText(c map[string]string) string {
+	if len(c) == 0 {
 		return ""
 	}
 	b, _ := json.Marshal(c)
 	return string(b)
 }
 
-// depotText is the organisation on Depot of a pool as it is stored.
-func depotText(d model.DepotPool) string {
-	if d == (model.DepotPool{}) {
-		return ""
-	}
-	b, _ := json.Marshal(d)
-	return string(b)
+// poolValues are the columns of a pool after its id.
+func poolValues(p model.Pool) []any {
+	return []any{p.Name, p.Kind, p.AccountID, p.Repo, p.ConnectionID, p.Plan, configText(p.Config), p.Tier, p.Position, b2i(p.Enabled), p.AfterSec,
+		p.Max, p.Standard, p.Large, p.BudgetKind, p.BudgetMin, p.BudgetUSD, p.BudgetCredits, p.Month, p.UsedSec, p.Fails, p.PausedUntil,
+		p.PauseReason, p.CreatedAt, usageText(p.Usage)}
 }
 
 // AddPool stores a new pool and returns it with its id.
@@ -656,12 +663,8 @@ func (t *Tx) AddPool(p model.Pool) (model.Pool, error) {
 	if p.CreatedAt == 0 {
 		p.CreatedAt = t.now()
 	}
-	res, err := t.q.Exec(`INSERT INTO pools(name, kind, account_id, repo, tier, position, enabled, after_sec, max, standard, large, budget_min,
-	  month, used_sec, fails, paused_until, pause_reason, created_at, budget_kind, budget_usd, usage, enterprise, run_limit_min, circleci, budget_credits, depot)
-	  VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		p.Name, p.Kind, p.AccountID, p.Repo, p.Tier, p.Position, b2i(p.Enabled), p.AfterSec, p.Max, p.Standard, p.Large, p.BudgetMin,
-		p.Month, p.UsedSec, p.Fails, p.PausedUntil, p.PauseReason, p.CreatedAt, p.BudgetKind, p.BudgetUSD, usageText(p.Usage), p.Enterprise,
-		p.RunLimitMin, circleText(p.CircleCI), p.BudgetCredits, depotText(p.Depot))
+	cols := strings.Split(poolCols, ",")[1:]
+	res, err := t.q.Exec(`INSERT INTO pools(`+strings.Join(cols, ",")+`) VALUES(`+strings.TrimSuffix(strings.Repeat("?,", len(cols)), ",")+`)`, poolValues(p)...)
 	if err != nil {
 		return p, err
 	}
@@ -671,12 +674,8 @@ func (t *Tx) AddPool(p model.Pool) (model.Pool, error) {
 
 // SavePool stores a pool.
 func (t *Tx) SavePool(p model.Pool) error {
-	_, err := t.q.Exec(`UPDATE pools SET name=?, kind=?, account_id=?, repo=?, tier=?, position=?, enabled=?, after_sec=?, max=?, standard=?, large=?,
-	  budget_min=?, month=?, used_sec=?, fails=?, paused_until=?, pause_reason=?, budget_kind=?, budget_usd=?, usage=?, enterprise=?,
-	  run_limit_min=?, circleci=?, budget_credits=?, depot=? WHERE id=?`,
-		p.Name, p.Kind, p.AccountID, p.Repo, p.Tier, p.Position, b2i(p.Enabled), p.AfterSec, p.Max, p.Standard, p.Large, p.BudgetMin,
-		p.Month, p.UsedSec, p.Fails, p.PausedUntil, p.PauseReason, p.BudgetKind, p.BudgetUSD, usageText(p.Usage), p.Enterprise,
-		p.RunLimitMin, circleText(p.CircleCI), p.BudgetCredits, depotText(p.Depot), p.ID)
+	cols := strings.Split(poolCols, ",")[1:]
+	_, err := t.q.Exec(`UPDATE pools SET `+strings.Join(cols, "=?,")+`=? WHERE id=?`, append(poolValues(p), p.ID)...)
 	return err
 }
 

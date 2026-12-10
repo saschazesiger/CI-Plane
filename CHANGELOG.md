@@ -4,6 +4,13 @@ All notable changes to CI-Plane. Versions follow [Semantic Versioning](https://s
 
 ## Unreleased
 
+- **Providers are modules.** GitHub-hosted runners, CircleCI and Depot each describe themselves, and the form, the
+  budget, the usage and the checks of a pool work from that: every provider is added and edited the same way, and a
+  new one is one package ([Providers](docs/providers.md)).
+- **Connections** on the Pools page replace the separate lists of CircleCI accounts, organisations on Depot and
+  GitHub accounts: connect one there or while you add a pool, rename it, replace its token, use it for several
+  pools. Pools, tokens and budgets of earlier versions move over at the first start; going back to an earlier version
+  after that needs a backup of the database from before.
 - **Pools on Depot**: runners in sandboxes of [Depot](docs/pools.md#-depot), started with an API token alone: no
   repository, no GitHub App and no tunnel needed.
 - **A tier is shared evenly.** Inside a tier, workers and pools with room take turns. Before, the workers went first, the

@@ -28,10 +28,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/saschazesiger/CI-Plane/internal/api"
-	"github.com/saschazesiger/CI-Plane/internal/engine"
 	"github.com/saschazesiger/CI-Plane/internal/model"
 	"github.com/saschazesiger/CI-Plane/internal/node"
+	"github.com/saschazesiger/CI-Plane/internal/provider"
 	"github.com/saschazesiger/CI-Plane/internal/secret"
 	"github.com/saschazesiger/CI-Plane/internal/store"
 )
@@ -89,18 +88,18 @@ func TestLive(t *testing.T) {
 	s := New(st, box, func() string { return public }, t.Logf)
 	s.Script = node.HostedStartScript
 
-	c, err := s.Lookup(t.Context(), model.CircleCIPool{Project: project, DefinitionID: os.Getenv("CIRCLECI_DEFINITION"), Branch: os.Getenv("CIRCLECI_BRANCH")}, ccToken)
+	c, err := s.lookup(t.Context(), target{Project: project, DefinitionID: os.Getenv("CIRCLECI_DEFINITION"), Branch: os.Getenv("CIRCLECI_BRANCH")}, ccToken)
 	if err != nil {
 		t.Fatalf("lookup: %v", err)
 	}
 	t.Logf("project %s: organisation %s, project %s, branch %q", project, c.OrgID, c.ProjectID, c.Branch)
 	var pool model.Pool
 	if err := st.Tx(func(tx *store.Tx) error {
-		pool, err = tx.AddPool(model.Pool{Name: "CircleCI", Kind: model.PoolCircleCI, Tier: 1, Enabled: true, Max: 1, Standard: machine, RunLimitMin: 60, CircleCI: c})
+		pool, err = tx.AddPool(model.Pool{Name: "CircleCI", Kind: Kind, Tier: 1, Enabled: true, Max: 1, Standard: machine, ConnectionID: 1, Config: c.config()})
 		if err != nil {
 			return err
 		}
-		return box.Put(tx, api.CircleCITokenName(pool.ID), []byte(ccToken))
+		return box.Put(tx, provider.TokenName(1), []byte(ccToken))
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +135,7 @@ func TestLive(t *testing.T) {
 		map[string]any{"ref": info.DefaultBranch, "inputs": map[string]string{"label": name}}, nil)
 
 	set := model.DefaultSettings()
-	spec := engine.RunnerSpec{Name: name, JITConfig: jit.Config, Image: set.RunnerImage, DindImage: set.DindImage, Machine: machine, Pool: pool.ID}
+	spec := provider.RunnerSpec{Name: name, JITConfig: jit.Config, Image: set.RunnerImage, DindImage: set.DindImage, Machine: machine, Pool: pool.ID}
 	if err := s.Start(t.Context(), model.Worker{ID: pool.WorkerID()}, spec); err != nil {
 		t.Fatalf("start: %v", err)
 	}
@@ -144,7 +143,7 @@ func TestLive(t *testing.T) {
 	t.Logf("pipeline %s started for %s", p.PipelineID, name)
 
 	deadline := time.Now().Add(30 * time.Minute)
-	var last engine.Container
+	var last provider.Container
 	for time.Now().Before(deadline) {
 		list, err := s.List(t.Context(), model.Worker{})
 		if err != nil {
@@ -214,16 +213,16 @@ func TestLiveCredits(t *testing.T) {
 	s := New(st, box, nil, t.Logf)
 	var pool model.Pool
 	if err := st.Tx(func(tx *store.Tx) error {
-		pool, err = tx.AddPool(model.Pool{Name: "CircleCI", Kind: model.PoolCircleCI, CircleCI: model.CircleCIPool{Project: project}})
+		pool, err = tx.AddPool(model.Pool{Name: "CircleCI", Kind: Kind, ConnectionID: 1, Config: target{Project: project}.config()})
 		if err != nil {
 			return err
 		}
-		return box.Put(tx, api.CircleCITokenName(pool.ID), []byte(ccToken))
+		return box.Put(tx, provider.TokenName(1), []byte(ccToken))
 	}); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
-	u, err := s.PoolUsage(t.Context(), pool, now.Year(), now.Month())
+	u, err := s.Usage(t.Context(), pool, now.Year(), now.Month())
 	if err != nil {
 		t.Fatal(err)
 	}

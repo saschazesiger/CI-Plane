@@ -12,7 +12,8 @@ and GIFs, and how the vendored design system is updated. The rules for changes a
 | `internal/store/` | SQLite (WAL); the only place with SQL |
 | `internal/secret/` | encryption at rest (AES-256-GCM) |
 | `internal/engine/` | the scheduler and supervisor; defines `Forge` (GitHub) and `Fleet` (workers) |
-| `internal/sim/` | `Forge` and `Fleet` in memory: tests and demo mode |
+| `internal/provider/` | the contract of the [providers](providers.md) of pools; `internal/circleci/`, `internal/depot/` and the relay of `internal/github/` implement it |
+| `internal/sim/` | `Forge`, `Fleet` and providers in memory: tests and demo mode |
 | `internal/node/` | workers over SSH: the setup and remove commands, Docker scripts, live values, janitor |
 | `internal/github/` | GitHub Apps: manifest flow, tokens, just-in-time runners, webhooks, redelivery |
 | `internal/api/` | HTTP API, login, live updates (server-sent events); `services.go` holds the contracts |
@@ -47,6 +48,7 @@ go test -race ./internal/engine/      # slower; run it before changing the engin
 |---|---|
 | `internal/engine` | scheduling, tiers, limits, every failure in [Reliability](reliability.md), restarts mid-step, 60-job runs; all on the simulator |
 | `internal/github` | manifest flow, tokens, runners, webhooks and signatures, redelivery, against a fake GitHub API |
+| `internal/circleci`, `internal/depot` | starting, following and counting runners against a fake API; `live_test.go` by hand against the real one |
 | `internal/node` | SSH against an in-process SSH server, parsing, the scripts |
 | `internal/api`, `store`, `model`, `secret`, `demo` | the HTTP API and login, storage, label matching, encryption, the demo |
 

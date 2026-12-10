@@ -19,9 +19,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/saschazesiger/CI-Plane/internal/api"
-	"github.com/saschazesiger/CI-Plane/internal/engine"
 	"github.com/saschazesiger/CI-Plane/internal/model"
+	"github.com/saschazesiger/CI-Plane/internal/provider"
 	"github.com/saschazesiger/CI-Plane/internal/secret"
 	"github.com/saschazesiger/CI-Plane/internal/store"
 )
@@ -229,21 +228,21 @@ func newEnv(t *testing.T) *env {
 	e.s.APIURL = f.srv.URL + "/api/v2"
 	e.s.oidc = newVerifier(f.srv.URL, http.DefaultClient, time.Now)
 	if err := st.Tx(func(tx *store.Tx) error {
-		p, err := tx.AddPool(model.Pool{Name: "CircleCI", Kind: model.PoolCircleCI, Tier: 9, Enabled: true, Max: 5, Standard: "large", Large: "xlarge",
-			RunLimitMin: 60, CircleCI: model.CircleCIPool{Project: "gh/acme/relay", OrgID: orgID, ProjectID: projectID}})
+		p, err := tx.AddPool(model.Pool{Name: "CircleCI", Kind: Kind, Tier: 9, Enabled: true, Max: 5, Standard: "large", Large: "xlarge",
+			ConnectionID: 1, Config: target{Project: "gh/acme/relay", OrgID: orgID, ProjectID: projectID}.config()})
 		e.pool = p
 		if err != nil {
 			return err
 		}
-		return box.Put(tx, api.CircleCITokenName(p.ID), []byte(apiToken))
+		return box.Put(tx, provider.TokenName(1), []byte(apiToken))
 	}); err != nil {
 		t.Fatal(err)
 	}
 	return e
 }
 
-func (e *env) spec(name string) engine.RunnerSpec {
-	return engine.RunnerSpec{Name: name, JITConfig: "SECRETJIT-" + name, Image: "runner:img", DindImage: "dind:img", Machine: "large", Pool: e.pool.ID}
+func (e *env) spec(name string) provider.RunnerSpec {
+	return provider.RunnerSpec{Name: name, JITConfig: "SECRETJIT-" + name, Image: "runner:img", DindImage: "dind:img", Machine: "large", Pool: e.pool.ID}
 }
 
 // collect asks for a runner like the job of the config does.
@@ -260,12 +259,12 @@ func (e *env) collect(token string) (int, map[string]string) {
 	return rec.Code, out
 }
 
-func (e *env) list() map[string]engine.Container {
+func (e *env) list() map[string]provider.Container {
 	list, err := e.s.List(ctx, model.Worker{})
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	out := map[string]engine.Container{}
+	out := map[string]provider.Container{}
 	for _, c := range list {
 		out[c.Runner] = c
 	}
@@ -308,14 +307,14 @@ func TestStartCollectAndEnd(t *testing.T) {
 	if c, ok := e.list()[name]; !ok || !c.Running {
 		t.Fatalf("list of an unknown young pipeline: %+v", e.list())
 	}
-	if err := e.s.Remove(ctx, model.Worker{}, name); !errors.Is(err, engine.ErrPassing) {
+	if err := e.s.Remove(ctx, model.Worker{}, name); !errors.Is(err, provider.ErrPassing) {
 		t.Fatalf("remove of an unknown young pipeline: %v", err)
 	}
 	e.fake.mu.Lock()
 	e.fake.unknown = false
 	e.fake.mu.Unlock()
 
-	e.s.Script = func(spec engine.RunnerSpec) string {
+	e.s.Script = func(spec provider.RunnerSpec) string {
 		return "start " + spec.Name + " " + spec.Image + " " + spec.DindImage
 	}
 	code, out := e.collect(e.fake.token(nil))
@@ -358,7 +357,7 @@ func TestRemoveCancelsAndFailedPipelines(t *testing.T) {
 	}
 	// Removed right away, before CircleCI shows a workflow: tried again
 	// later, as there is nothing to cancel yet.
-	if err := e.s.Remove(ctx, model.Worker{}, name); !errors.Is(err, engine.ErrPassing) {
+	if err := e.s.Remove(ctx, model.Worker{}, name); !errors.Is(err, provider.ErrPassing) {
 		t.Fatalf("remove before the workflow shows: %v", err)
 	}
 	e.fake.setWorkflow(pl1, "running")
@@ -397,18 +396,18 @@ func TestStartFailures(t *testing.T) {
 	name := "ci-plane-abc-circleci-04"
 	e.fake.failWith = 401
 	err := e.s.Start(ctx, model.Worker{}, e.spec(name))
-	if err == nil || errors.Is(err, engine.ErrPassing) || !strings.Contains(err.Error(), "token") {
+	if err == nil || errors.Is(err, provider.ErrPassing) || !strings.Contains(err.Error(), "token") {
 		t.Fatalf("refused token: %v", err)
 	}
 	if _, ok := e.list()[name]; ok {
 		t.Fatal("a runner whose pipeline did not start is listed")
 	}
 	e.fake.failWith = 503
-	if err := e.s.Start(ctx, model.Worker{}, e.spec(name)); !errors.Is(err, engine.ErrPassing) {
+	if err := e.s.Start(ctx, model.Worker{}, e.spec(name)); !errors.Is(err, provider.ErrPassing) {
 		t.Fatalf("outage: %v", err)
 	}
 	e.url = ""
-	if err := e.s.Start(ctx, model.Worker{}, e.spec(name)); !errors.Is(err, engine.ErrPassing) || !strings.Contains(err.Error(), "tunnel") {
+	if err := e.s.Start(ctx, model.Worker{}, e.spec(name)); !errors.Is(err, provider.ErrPassing) || !strings.Contains(err.Error(), "tunnel") {
 		t.Fatalf("no tunnel: %v", err)
 	}
 	if st := e.s.Status(e.pool.WorkerID()); st.Connected {
@@ -503,19 +502,19 @@ func TestCollectRefusals(t *testing.T) {
 
 func TestLookup(t *testing.T) {
 	e := newEnv(t)
-	c, err := e.s.Lookup(ctx, model.CircleCIPool{Project: "gh/acme/relay"}, apiToken)
+	c, err := e.s.lookup(ctx, target{Project: "gh/acme/relay"}, apiToken)
 	if err != nil || c.OrgID != orgID || c.ProjectID != projectID || c.Branch != "" {
 		t.Fatalf("lookup: %+v %v", c, err)
 	}
-	var fe api.FieldError
-	if _, err := e.s.Lookup(ctx, model.CircleCIPool{Project: "gh/acme/relay"}, "wrong-token-0123456789"); !errors.As(err, &fe) || fe.Field != "circleToken" {
+	var fe provider.FieldError
+	if _, err := e.s.lookup(ctx, target{Project: "gh/acme/relay"}, "wrong-token-0123456789"); !errors.As(err, &fe) || fe.Field != provider.FieldToken {
 		t.Fatalf("bad token: %v", err)
 	}
-	if _, err := e.s.Lookup(ctx, model.CircleCIPool{Project: "gh/acme/other"}, apiToken); !errors.As(err, &fe) || fe.Field != "project" {
+	if _, err := e.s.lookup(ctx, target{Project: "gh/acme/other"}, apiToken); !errors.As(err, &fe) || fe.Field != "config.project" {
 		t.Fatalf("unknown project: %v", err)
 	}
 	// With a pipeline definition, the branch of its config is named.
-	c, err = e.s.Lookup(ctx, model.CircleCIPool{Project: "gh/acme/relay", DefinitionID: "dddddddd-0000-0000-0000-000000000000"}, apiToken)
+	c, err = e.s.lookup(ctx, target{Project: "gh/acme/relay", DefinitionID: "dddddddd-0000-0000-0000-000000000000"}, apiToken)
 	if err != nil || c.Branch != "main" {
 		t.Fatalf("definition: %+v %v", c, err)
 	}
@@ -528,56 +527,85 @@ func TestLookup(t *testing.T) {
 	}
 }
 
-func TestSetup(t *testing.T) {
+// The repository of a pool gets the config and becomes a project; a project
+// the person set up is taken as it is.
+func TestPrepare(t *testing.T) {
 	e := newEnv(t)
-	c, err := e.s.Setup(ctx, "acme/relay", apiToken)
-	if err != nil || c.Project != "gh/acme/relay" || c.ProjectID != projectID || c.OrgID != orgID || e.fake.followed != 1 {
-		t.Fatalf("setup: %+v %v (%d follows)", c, err, e.fake.followed)
+	var written []string
+	e.s.WriteFile = func(_ context.Context, account int64, repo, path, content, _ string, replace func(string) bool) error {
+		if content != ConfigYAML || replace("version: 2.1") || !replace(ConfigYAML) {
+			t.Errorf("the file, or what it may replace")
+		}
+		written = append(written, fmt.Sprint(account, " ", repo, "/", path))
+		if repo == "acme/locked" {
+			return errors.New("the app may not write")
+		}
+		return nil
 	}
-	var fe api.FieldError
-	if _, err := e.s.Setup(ctx, "acme/other", apiToken); !errors.As(err, &fe) || fe.Field != "repo" || !strings.Contains(fe.Message, "Set Up Project") {
+	byRepo := func(repo string, config target) model.Pool {
+		return model.Pool{Kind: Kind, AccountID: 7, Repo: repo, Config: config.config()}
+	}
+	// Whatever the pool had before: the repository decides.
+	p, err := e.s.Prepare(ctx, byRepo("acme/relay", target{Project: "gh/acme/before", OrgID: "x", ProjectID: "y"}), apiToken)
+	if c := targetOf(p); err != nil || c != (target{Project: "gh/acme/relay", OrgID: orgID, ProjectID: projectID}) || e.fake.followed != 1 {
+		t.Fatalf("by repository: %+v %v (%d follows)", c, err, e.fake.followed)
+	}
+	if fmt.Sprint(written) != "[7 acme/relay/.circleci/config.yml]" {
+		t.Fatalf("written: %v", written)
+	}
+	var fe provider.FieldError
+	if _, err := e.s.Prepare(ctx, byRepo("acme/other", target{}), apiToken); !errors.As(err, &fe) || fe.Field != "repo" || !strings.Contains(fe.Message, "Set Up Project") {
 		t.Fatalf("not set up: %v", err)
 	}
-	if _, err := e.s.Setup(ctx, "acme/relay", "wrong-token-0123456789"); !errors.As(err, &fe) || fe.Field != "circleToken" {
+	if _, err := e.s.Prepare(ctx, byRepo("acme/locked", target{}), apiToken); !errors.As(err, &fe) || fe.Field != "repo" || !strings.Contains(fe.Message, "may not write") {
+		t.Fatalf("not written: %v", err)
+	}
+	if _, err := e.s.Prepare(ctx, byRepo("acme/relay", target{}), "wrong-token-0123456789"); !errors.As(err, &fe) || fe.Field != provider.FieldToken {
 		t.Fatalf("bad token: %v", err)
 	}
-	if who, err := e.s.Me(ctx, apiToken); err != nil || who.Login != "mia" || fmt.Sprint(who.Orgs) != "[gh/acme gh/other]" {
-		t.Fatalf("me: %+v %v", who, err)
+	// By its project, nothing is written or followed.
+	before := e.fake.followed
+	written = nil
+	if p, err = e.s.Prepare(ctx, byRepo("", target{Project: "gh/acme/relay"}), apiToken); err != nil || targetOf(p).ProjectID != projectID || len(written) != 0 || e.fake.followed != before {
+		t.Fatalf("by project: %+v %v", p.Config, err)
 	}
-	// Without a token of its own, a pool uses the account of CircleCI it
-	// names, or else the one that sees its organisation.
-	if err := e.st.Tx(func(tx *store.Tx) error {
-		if err := e.box.Drop(tx, api.CircleCITokenName(e.pool.ID)); err != nil {
-			return err
-		}
-		if err := e.box.Put(tx, api.CircleCIAccountTokenName(1), []byte("token-of-jo-0123456789")); err != nil {
-			return err
-		}
-		if err := e.box.Put(tx, api.CircleCIAccountTokenName(2), []byte(apiToken)); err != nil {
-			return err
-		}
-		return api.SaveCircleAccounts(tx, []api.CircleAccount{{ID: 1, Login: "jo", Orgs: []string{"gh/jo"}}, {ID: 2, Login: "mia", Orgs: []string{"gh/acme"}}})
-	}); err != nil {
-		t.Fatal(err)
+	// One connected through CircleCI's GitHub App is not followed, but needs
+	// its definition.
+	if _, err := e.s.Prepare(ctx, byRepo("acme/relay", target{Project: "circleci/org/project"}), apiToken); !errors.As(err, &fe) || !strings.HasPrefix(fe.Field, "config.") || e.fake.followed != before || len(written) != 1 {
+		t.Fatalf("by app: %v", err)
 	}
-	if tok, err := e.s.token(e.pool.ID); err != nil || tok != apiToken {
-		t.Fatalf("token of the account that sees gh/acme: %q %v", tok, err)
+}
+
+func TestConnect(t *testing.T) {
+	e := newEnv(t)
+	if c, err := e.s.Connect(ctx, apiToken); err != nil || c.ExternalID != "mia" || c.Name != "mia" || fmt.Sprint(c.Scopes) != "[gh/acme gh/other]" {
+		t.Fatalf("connect: %+v %v", c, err)
 	}
-	if err := e.st.Tx(func(tx *store.Tx) error {
-		e.pool.CircleCI.AccountID = 1
-		return tx.SavePool(e.pool)
-	}); err != nil {
-		t.Fatal(err)
+	var fe provider.FieldError
+	if _, err := e.s.Connect(ctx, "wrong-token-0123456789"); !errors.As(err, &fe) || fe.Field != provider.FieldToken {
+		t.Fatalf("bad token: %v", err)
 	}
-	if tok, err := e.s.token(e.pool.ID); err != nil || tok != "token-of-jo-0123456789" {
-		t.Fatalf("token of the account named: %q %v", tok, err)
+}
+
+// What CircleCI counts, and the runners since at what a minute cost last.
+func TestCount(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC).UnixMilli()
+	p := model.Pool{ID: 1, Kind: Kind, Month: "2026-12", UsedSec: 600, Usage: model.PoolUsage{Month: "2026-12", At: now, Credits: 250, Minutes: 25, CreditRate: 10, OwnSec: 480}}
+	runners := []model.Runner{{WorkerID: p.WorkerID(), State: model.RunnerBusy, OnlineAt: now - 3*60_000}}
+	if got := Count(provider.Counting{Pool: p, Runners: runners, Now: now}); got.Credits != 250+20+30 || got.Minutes != 25 || got.Priced {
+		t.Fatalf("%+v", got)
+	}
+	// Never read: its own minutes, at the rate of the resource class large.
+	p.Usage = model.PoolUsage{}
+	if got := Count(provider.Counting{Pool: p, Now: now}); got.Credits != 200 || got.Minutes != 10 {
+		t.Fatalf("not read: %+v", got)
 	}
 }
 
 func TestStartByDefinition(t *testing.T) {
 	e := newEnv(t)
 	if err := e.st.Tx(func(tx *store.Tx) error {
-		e.pool.CircleCI.Project, e.pool.CircleCI.DefinitionID, e.pool.CircleCI.Branch = "circleci/x/y", "dddddddd-0000-0000-0000-000000000000", "main"
+		e.pool.Config[fieldProject], e.pool.Config[fieldDefinition], e.pool.Config[fieldBranch] = "circleci/x/y", "dddddddd-0000-0000-0000-000000000000", "main"
 		return tx.SavePool(e.pool)
 	}); err != nil {
 		t.Fatal(err)
@@ -592,10 +620,10 @@ func TestStartByDefinition(t *testing.T) {
 	}
 }
 
-func TestPoolUsage(t *testing.T) {
+func TestUsage(t *testing.T) {
 	e := newEnv(t)
 	e.s.now = func() time.Time { return time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC) }
-	u, err := e.s.PoolUsage(ctx, e.pool, 2026, time.November)
+	u, err := e.s.Usage(ctx, e.pool, 2026, time.November)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -603,10 +631,10 @@ func TestPoolUsage(t *testing.T) {
 		t.Fatalf("usage: %+v", u)
 	}
 	// A refused token says so.
-	if err := e.st.Tx(func(tx *store.Tx) error { return e.box.Put(tx, api.CircleCITokenName(e.pool.ID), []byte("wrong")) }); err != nil {
+	if err := e.st.Tx(func(tx *store.Tx) error { return e.box.Put(tx, provider.TokenName(1), []byte("wrong")) }); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.s.PoolUsage(ctx, e.pool, 2026, time.November); err == nil || !strings.Contains(err.Error(), "401") {
+	if _, err := e.s.Usage(ctx, e.pool, 2026, time.November); err == nil || !strings.Contains(err.Error(), "401") {
 		t.Fatalf("refused: %v", err)
 	}
 }

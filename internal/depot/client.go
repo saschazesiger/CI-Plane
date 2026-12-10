@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/saschazesiger/CI-Plane/internal/engine"
+	"github.com/saschazesiger/CI-Plane/internal/provider"
 )
 
 // Depot's API speaks the Connect protocol: a call is a POST of JSON to
@@ -58,14 +58,8 @@ func refused(err error) bool {
 	return c == "unauthenticated" || c == "permission_denied"
 }
 
-// passingErr is a failure that says nothing about the pool: a rate limit, a
-// network error, an error of Depot's own.
-type passingErr struct{ error }
-
-func (p passingErr) Unwrap() error        { return p.error }
-func (p passingErr) Is(target error) bool { return target == engine.ErrPassing }
-
-// passing marks err as passing if it is one. resource_exhausted is both a
+// passing marks err as passing if it says nothing about the pool: a rate
+// limit, a network error, an error of Depot's own. resource_exhausted is both a
 // rate limit and a limit of the plan: with status 429 it is taken as the
 // first.
 func passing(err error) error {
@@ -74,14 +68,14 @@ func passing(err error) error {
 	}
 	var a *apiError
 	if !errors.As(err, &a) {
-		return passingErr{err}
+		return provider.Passing(err)
 	}
 	switch a.Code {
 	case "unavailable", "internal", "deadline_exceeded", "aborted", "unknown", "data_loss":
-		return passingErr{err}
+		return provider.Passing(err)
 	}
 	if a.Status >= 500 || a.Status == http.StatusTooManyRequests {
-		return passingErr{err}
+		return provider.Passing(err)
 	}
 	return err
 }

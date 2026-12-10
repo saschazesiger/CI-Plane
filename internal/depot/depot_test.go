@@ -14,9 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/saschazesiger/CI-Plane/internal/api"
-	"github.com/saschazesiger/CI-Plane/internal/engine"
 	"github.com/saschazesiger/CI-Plane/internal/model"
+	"github.com/saschazesiger/CI-Plane/internal/provider"
 	"github.com/saschazesiger/CI-Plane/internal/secret"
 	"github.com/saschazesiger/CI-Plane/internal/store"
 )
@@ -257,13 +256,12 @@ func newRig(t *testing.T) *rig {
 	t.Cleanup(srv.Close)
 	r := &rig{Service: New(st, bx, t.Logf), t: t, fake: f, now: time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)}
 	r.Service.APIURL, r.Service.poll, r.Service.now = srv.URL, time.Millisecond, func() time.Time { return r.now }
-	r.Service.Script = func(spec engine.RunnerSpec) string { return "start " + spec.Name + " " + spec.Image }
+	r.Service.Script = func(spec provider.RunnerSpec) string { return "start " + spec.Name + " " + spec.Image }
 	if err := st.Tx(func(tx *store.Tx) error {
-		if err := bx.Put(tx, api.DepotTokenName(1), []byte(orgToken)); err != nil {
+		if err := bx.Put(tx, provider.TokenName(1), []byte(orgToken)); err != nil {
 			return err
 		}
-		r.pool, err = tx.AddPool(model.Pool{Name: "Depot", Kind: model.PoolDepot, Tier: 1, Max: 5, Standard: "2x8", Large: "4x16-arm",
-			Depot: model.DepotPool{AccountID: 1, Plan: model.DepotStartup}})
+		r.pool, err = tx.AddPool(model.Pool{Name: "Depot", Kind: Kind, Tier: 1, Max: 5, Standard: "2x8", Large: "4x16-arm", ConnectionID: 1, Plan: "startup"})
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -272,17 +270,17 @@ func newRig(t *testing.T) *rig {
 	return r
 }
 
-func (r *rig) spec(name, machine string) engine.RunnerSpec {
-	return engine.RunnerSpec{Name: name, JITConfig: "jit-of-" + name, Image: "runner:1", DindImage: "dind:1", Machine: machine, Pool: r.pool.ID}
+func (r *rig) spec(name, machine string) provider.RunnerSpec {
+	return provider.RunnerSpec{Name: name, JITConfig: "jit-of-" + name, Image: "runner:1", DindImage: "dind:1", Machine: machine, Pool: r.pool.ID}
 }
 
-func (r *rig) list() map[string]engine.Container {
+func (r *rig) list() map[string]provider.Container {
 	r.t.Helper()
 	list, err := r.List(r.t.Context(), r.w)
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	out := map[string]engine.Container{}
+	out := map[string]provider.Container{}
 	for _, c := range list {
 		out[c.Runner] = c
 	}
@@ -432,7 +430,7 @@ func TestDepotDownJudgesNothing(t *testing.T) {
 		t.Fatalf("reading fails: %+v", c)
 	}
 	r.fake.fail["KillSandbox"] = "unavailable down"
-	if err := r.Remove(t.Context(), r.w, "ci-plane-x-1"); !errors.Is(err, engine.ErrPassing) {
+	if err := r.Remove(t.Context(), r.w, "ci-plane-x-1"); !errors.Is(err, provider.ErrPassing) {
 		t.Fatalf("remove: %v", err)
 	}
 	if len(r.list()) != 1 {
@@ -464,8 +462,8 @@ func TestFailedStartLeavesNothing(t *testing.T) {
 		r := newRig(t)
 		r.fake.fail[c.method], r.fake.lost[c.method] = c.fail, c.lost
 		err := r.Start(t.Context(), r.w, r.spec("ci-plane-x-1", "2x8"))
-		if err == nil || errors.Is(err, engine.ErrPassing) != c.passing || !strings.Contains(err.Error(), c.want) {
-			t.Errorf("%s %q: %v (passing %v)", c.method, c.fail, err, errors.Is(err, engine.ErrPassing))
+		if err == nil || errors.Is(err, provider.ErrPassing) != c.passing || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s %q: %v (passing %v)", c.method, c.fail, err, errors.Is(err, provider.ErrPassing))
 		}
 		if c.method == "CreateSandbox" && c.passing && !c.lost {
 			// Nothing is there, but it could still appear: not forgotten
@@ -473,7 +471,7 @@ func TestFailedStartLeavesNothing(t *testing.T) {
 			if x, ok := r.list()["ci-plane-x-1"]; !ok || x.Running {
 				t.Errorf("%q: forgotten too early", c.fail)
 			}
-			if err := r.Remove(t.Context(), r.w, "ci-plane-x-1"); !errors.Is(err, engine.ErrPassing) {
+			if err := r.Remove(t.Context(), r.w, "ci-plane-x-1"); !errors.Is(err, provider.ErrPassing) {
 				t.Errorf("%q: removed too early: %v", c.fail, err)
 			}
 			r.now = r.now.Add(3 * time.Minute)
@@ -487,7 +485,7 @@ func TestFailedStartLeavesNothing(t *testing.T) {
 	}
 	r := newRig(t)
 	r.fake.dead = true
-	if err := r.Start(t.Context(), r.w, r.spec("ci-plane-x-1", "2x8")); err == nil || errors.Is(err, engine.ErrPassing) || !strings.Contains(err.Error(), "no capacity") {
+	if err := r.Start(t.Context(), r.w, r.spec("ci-plane-x-1", "2x8")); err == nil || errors.Is(err, provider.ErrPassing) || !strings.Contains(err.Error(), "no capacity") {
 		t.Errorf("failed boot: %v", err)
 	}
 	if err := r.Start(t.Context(), r.w, r.spec("ci-plane-x-1", "large")); err == nil || !strings.Contains(err.Error(), "2x8") {
@@ -504,7 +502,7 @@ func TestInterruptedStart(t *testing.T) {
 		name := "ci-plane-x-1"
 		r.fake.boxes = append(r.fake.boxes, &box{ID: "old", Name: name, Status: statusRunning, Files: map[string]string{}},
 			&box{ID: "other", Name: "somebody", Status: statusRunning, Files: map[string]string{}})
-		p := pending{At: r.now.UnixMilli(), AccountID: 1}
+		p := pending{At: r.now.UnixMilli(), ConnectionID: 1}
 		if known {
 			p.SandboxID = "old"
 		}
@@ -547,7 +545,7 @@ func TestInterruptedLaunch(t *testing.T) {
 	name := "ci-plane-x-1"
 	b := &box{ID: "b", Name: name, Status: statusRunning, Files: map[string]string{}}
 	r.fake.boxes = []*box{b}
-	if err := r.savePending(name, pending{At: r.now.UnixMilli(), AccountID: 1, SandboxID: "b", Launching: true}); err != nil {
+	if err := r.savePending(name, pending{At: r.now.UnixMilli(), ConnectionID: 1, SandboxID: "b", Launching: true}); err != nil {
 		t.Fatal(err)
 	}
 	if c := r.list()[name]; c.Running {
@@ -568,38 +566,38 @@ func TestRemoveWithoutTheOrganisation(t *testing.T) {
 	if err := r.Start(t.Context(), r.w, r.spec("ci-plane-x-1", "2x8")); err != nil {
 		t.Fatal(err)
 	}
-	_ = r.st.Tx(func(tx *store.Tx) error { return r.box.Drop(tx, api.DepotTokenName(1)) })
+	_ = r.st.Tx(func(tx *store.Tx) error { return r.box.Drop(tx, provider.TokenName(1)) })
 	if c := r.list()["ci-plane-x-1"]; !c.Running {
 		t.Fatalf("without a token: %+v", c)
 	}
 	if err := r.Remove(t.Context(), r.w, "ci-plane-x-1"); err != nil || len(r.list()) != 0 {
 		t.Fatalf("remove: %v", err)
 	}
-	if got := r.Check(t.Context(), r.pool); len(got.Problems) != 1 || !strings.HasPrefix(got.Problems[0], "No organisation on Depot is connected") {
+	if got := r.Check(t.Context(), r.pool); len(got.Problems) != 1 || !strings.HasPrefix(got.Problems[0], "The connection of the pool is missing") {
 		t.Fatalf("check: %q", got.Problems)
 	}
 }
 
-func TestOrg(t *testing.T) {
+func TestConnect(t *testing.T) {
 	r := newRig(t)
-	org, err := r.Org(t.Context(), orgToken)
-	if err != nil || org.OrgID != "o1" {
+	org, err := r.Connect(t.Context(), orgToken)
+	if err != nil || org.ExternalID != "o1" {
 		t.Fatalf("%+v %v", org, err)
 	}
 	for token, want := range map[string]string{
 		"depot_project_0123456789": "token of a project",
 		"depot_org_wrong":          "does not accept this token",
 	} {
-		_, err := r.Org(t.Context(), token)
-		var fe api.FieldError
-		if !errors.As(err, &fe) || fe.Field != "depotToken" || !strings.Contains(fe.Message, want) {
+		_, err := r.Connect(t.Context(), token)
+		var fe provider.FieldError
+		if !errors.As(err, &fe) || fe.Field != provider.FieldToken || !strings.Contains(fe.Message, want) {
 			t.Errorf("%s: %v", token, err)
 		}
 	}
 	// Without a project Depot does not say whose token it is, but the pools
 	// that use it go on.
 	r.fake.projects = nil
-	if _, err := r.Org(t.Context(), orgToken); err == nil || !strings.Contains(err.Error(), "once it has a project") {
+	if _, err := r.Connect(t.Context(), orgToken); err == nil || !strings.Contains(err.Error(), "once it has a project") {
 		t.Errorf("no project: %v", err)
 	}
 	if got := r.Check(t.Context(), r.pool); len(got.Problems) != 0 {
@@ -607,12 +605,12 @@ func TestOrg(t *testing.T) {
 	}
 	r.fake.projects = []string{"o1"}
 	r.fake.fail["GetCurrentPeriodUsage"] = "permission_denied reader"
-	if _, err := r.Org(t.Context(), orgToken); err == nil || !strings.Contains(err.Error(), "read the usage") {
+	if _, err := r.Connect(t.Context(), orgToken); err == nil || !strings.Contains(err.Error(), "read the usage") {
 		t.Errorf("no usage: %v", err)
 	}
 	r.fake.fail["GetCurrentPeriodUsage"] = "unavailable later"
-	var fe api.FieldError
-	if _, err := r.Org(t.Context(), orgToken); err == nil || errors.As(err, &fe) {
+	var fe provider.FieldError
+	if _, err := r.Connect(t.Context(), orgToken); err == nil || errors.As(err, &fe) {
 		t.Errorf("Depot down blames the token: %v", err)
 	}
 	r.fake.fail = map[string]string{}
@@ -624,13 +622,13 @@ func TestOrg(t *testing.T) {
 func TestUsage(t *testing.T) {
 	r := newRig(t)
 	r.fake.minutes = "1234"
-	u, err := r.PoolUsage(t.Context(), r.pool, 2026, time.December)
-	if err != nil || u.Month != "2026-12" || u.IncludedMin != 20000 || u.IncludedUsedMin != 1234 || u.Plan != model.DepotStartup ||
+	u, err := r.Usage(t.Context(), r.pool, 2026, time.December)
+	if err != nil || u.Month != "2026-12" || u.IncludedMin != 20000 || u.IncludedUsedMin != 1234 || u.Plan != "startup" ||
 		u.PeriodEnd != time.Date(2027, 1, 5, 0, 0, 0, 0, time.UTC).UnixMilli() {
 		t.Fatalf("%+v %v", u, err)
 	}
 	r.fake.fail["GetCurrentPeriodUsage"] = "unavailable later"
-	if _, err := r.PoolUsage(t.Context(), r.pool, 2026, time.December); err == nil {
+	if _, err := r.Usage(t.Context(), r.pool, 2026, time.December); err == nil {
 		t.Fatal("no error")
 	}
 }
@@ -644,5 +642,63 @@ func TestRunScript(t *testing.T) {
 	}
 	if strings.Contains(runScript, `env -i`) && !strings.Contains(runScript, `printf '%s\n' "$jit" | env -i`) {
 		t.Fatal("the configuration does not go through the input")
+	}
+}
+
+func TestParseMachine(t *testing.T) {
+	for s, want := range map[string]machine{
+		"2x4": {CPUs: 2, MemGB: 4}, "4x16": {CPUs: 4, MemGB: 16}, "64x256": {CPUs: 64, MemGB: 256}, "8x32-arm": {CPUs: 8, MemGB: 32, ARM: true},
+	} {
+		if got, ok := parseMachine(s); !ok || got != want {
+			t.Errorf("%s: %+v %v", s, got, ok)
+		}
+	}
+	for _, s := range []string{"", "large", "1x4", "3x8", "66x64", "2x9", "2x2", "4x", "x16", "4x16-x86", "-arm", "ubuntu-latest"} {
+		if got, ok := parseMachine(s); ok {
+			t.Errorf("%q is taken as %+v", s, got)
+		}
+	}
+}
+
+// Pools of one organisation share the minutes of its plan: what the runners
+// of one used since the last reading counts for the other too.
+func TestPoolsOfOneOrganisationShareItsMinutes(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC).UnixMilli()
+	pool := func(id, connection, used int64) model.Pool {
+		return model.Pool{ID: id, Name: "Depot", Kind: Kind, Standard: "2x8", Large: "4x16", ConnectionID: connection, Plan: "startup", Month: "2026-12", UsedSec: used,
+			Usage: model.PoolUsage{Month: "2026-12", At: now - 60_000, IncludedUsedMin: 19980}}
+	}
+	a, b, other := pool(1, 1, 0), pool(2, 1, 300), pool(3, 2, 6000)
+	runners := []model.Runner{{WorkerID: b.WorkerID(), State: model.RunnerBusy, Size: model.SizeStandard, OnlineAt: now - 6*60_000}}
+	count := func(now int64) provider.Count {
+		return Count(provider.Counting{Pool: a, Pools: []model.Pool{a, b, other}, Runners: runners, Now: now})
+	}
+	// 5 ended minutes at 4 CPUs are 10 of the plan, and 6 run on 2 CPUs.
+	if got := count(now); got.Included != 19996 || got.IncludedMin != 20000 || !got.Priced || got.USD != 0 || got.Minutes != 0 {
+		t.Fatalf("used: %+v", got)
+	}
+	// Beyond the plan it costs, for the whole organisation.
+	if got := count(now + 504*60_000); got.Included != 20500 || got.USD != 3 || got.Billed != 3 {
+		t.Fatalf("beyond the plan: %+v", got)
+	}
+	// What the reading had already counted is not counted again.
+	b.Usage.OwnSec = 300
+	if got := count(now); got.Included != 19986 {
+		t.Fatalf("used after the reading: %+v", got)
+	}
+	// The other pool was read later: its reading holds.
+	b.Usage.At, b.Usage.IncludedUsedMin = now, 19990
+	if got := count(now); got.Included != 19996 {
+		t.Fatalf("newer reading: %+v", got)
+	}
+	// A pool without a reading adds what runs, not what may be counted.
+	b.Usage = model.PoolUsage{}
+	if got := count(now); got.Included != 19986 {
+		t.Fatalf("without a reading: %+v", got)
+	}
+	// The minutes of a contract are not known, so nothing has a price.
+	a.Plan = "business"
+	if got := count(now); got.Priced || got.IncludedMin != 0 || got.Included == 0 {
+		t.Fatalf("contract: %+v", got)
 	}
 }

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/saschazesiger/CI-Plane/internal/engine"
+	"github.com/saschazesiger/CI-Plane/internal/github"
 	"github.com/saschazesiger/CI-Plane/internal/model"
 	"github.com/saschazesiger/CI-Plane/internal/sim"
 	"github.com/saschazesiger/CI-Plane/internal/store"
@@ -41,10 +42,7 @@ type Demo struct {
 	Workers    *Workers
 	GitHub     *GitHub
 	Cloudflare *cloudflare.Demo // the tunnel, as the Z-Dash server shows it
-	Relay      *Relay
-	CircleCI   *CircleCI
-	Depot      *Depot
-	Pages      http.Handler // the stand-in GitHub pages, mounted under /demo/
+	Pages      http.Handler     // the stand-in GitHub pages, mounted under /demo/
 
 	opts  Options
 	fleet *fleet
@@ -76,15 +74,7 @@ func New(opts Options) (*Demo, error) {
 	d.Engine = engine.New(st, d.World, d.fleet)
 	d.Engine.Logf = opts.Logf
 	// The runners of pools are simulated like those of workers.
-	d.Engine.Relay = poolHosts{d.World}
-	d.Engine.CircleCI = poolHosts{d.World}
-	d.Engine.Depot = poolHosts{d.World}
-	d.Engine.Billing = d.World
-	d.Engine.CircleCIBilling = d.World
-	d.Engine.DepotBilling = depotBilling{d.World}
-	d.Relay = &Relay{}
-	d.CircleCI = &CircleCI{}
-	d.Depot = &Depot{}
+	d.Engine.Providers = providers(d.World)
 	d.Workers = &Workers{d: d}
 	d.GitHub = &GitHub{d: d, states: map[string]manifestState{}, installed: map[int64]bool{}, webhooks: map[int64]int64{}}
 	d.Cloudflare = cloudflare.NewDemo("CI-Plane", []string{"/webhook"})
@@ -310,8 +300,8 @@ func (d *Demo) seed() error {
 		if err := tx.SetRunnerRepos(demoRunnerAccount, []model.Repo{{ID: 9_400_001, FullName: "mia-dev/ci-plane-relay", Private: true}}); err != nil {
 			return err
 		}
-		pool, err := tx.AddPool(model.Pool{Name: "GitHub", Kind: model.PoolGitHub, AccountID: demoRunnerAccount, Repo: "mia-dev/ci-plane-relay", Tier: 9, Enabled: true,
-			AfterSec: 180, Max: 5, Standard: "ubuntu-latest", BudgetMin: 2000, Month: now.UTC().Format("2006-01"), UsedSec: 412 * 60,
+		pool, err := tx.AddPool(model.Pool{Name: "GitHub", Kind: github.KindGitHub, AccountID: demoRunnerAccount, Repo: "mia-dev/ci-plane-relay", Tier: 9, Enabled: true,
+			AfterSec: 180, Max: 5, Standard: "ubuntu-latest", BudgetKind: model.BudgetMinutes, BudgetMin: 2000, Month: now.UTC().Format("2006-01"), UsedSec: 412 * 60,
 			CreatedAt: nowMs - 12*24*3600*1000})
 		if err != nil {
 			return err

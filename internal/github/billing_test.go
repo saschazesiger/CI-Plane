@@ -31,7 +31,7 @@ func TestPoolUsageOfAnOrganisation(t *testing.T) {
 		{ID: "b5", Type: "SkuPricing", Amount: 9, Stop: true, Scope: "organization", Entity: "acme", Consumed: 9, ProductSKU: "actions_storage"},
 		{ID: "b6", Amount: 9, Stop: true, Scope: "cost_center", Entity: "lab", Consumed: 9, ProductSKU: "actions"},
 	}
-	p := model.Pool{ID: 3, Name: "GitHub", Kind: model.PoolGitHub, AccountID: 61, Repo: "acme/relay", BudgetKind: model.BudgetGitHub}
+	p := model.Pool{ID: 3, Name: "GitHub", Kind: KindGitHub, AccountID: 61, Repo: "acme/relay", BudgetKind: model.BudgetGitHub}
 
 	// Without "Administration: read" the app is told what to change.
 	_, err := e.s.PoolUsage(ctx, p, 2026, time.November)
@@ -88,7 +88,7 @@ func TestPoolUsageOfAPersonalAccountNeedsAToken(t *testing.T) {
 	e.gh.usage["users/jo"] = []usageItem{
 		{Product: "actions", SKU: "actions_linux", Quantity: 30, UnitType: "Minutes", GrossAmount: 0.18, NetAmount: 0.18, RepositoryName: "jo/relay"},
 	}
-	p := model.Pool{ID: 4, Name: "GitHub", Kind: model.PoolGitHub, AccountID: 62, Repo: "jo/relay", BudgetKind: model.BudgetDollars}
+	p := model.Pool{ID: 4, Name: "GitHub", Kind: KindGitHub, AccountID: 62, Repo: "jo/relay", BudgetKind: model.BudgetDollars}
 	if _, err := e.s.PoolUsage(ctx, p, 2026, time.November); err == nil || !strings.Contains(err.Error(), "enter a token of jo with the permission Plan: read-only") {
 		t.Fatalf("without a token: %v", err)
 	}
@@ -145,7 +145,7 @@ func TestBudgetsOfAnEnterprise(t *testing.T) {
 		{ID: "e8", Type: "ProductPricing", Amount: 9, Stop: true, Scope: "user", Entity: "", Consumed: 9, ProductSKU: "actions"},
 	}
 	e.gh.costCentres["organization/acme"] = []string{"Lab"}
-	p := model.Pool{ID: 3, Name: "GitHub", Kind: model.PoolGitHub, AccountID: 61, Repo: "acme/relay", BudgetKind: model.BudgetGitHub, Enterprise: "acme-inc"}
+	p := model.Pool{ID: 3, Name: "GitHub", Kind: KindGitHub, AccountID: 61, Repo: "acme/relay", BudgetKind: model.BudgetGitHub, Config: map[string]string{"enterprise": "acme-inc"}}
 
 	if _, err := e.s.PoolUsage(ctx, p, 2026, time.November); err == nil || !strings.Contains(err.Error(), "enter a token of an owner or billing manager of acme-inc") {
 		t.Fatalf("without a token: %v", err)
@@ -185,7 +185,7 @@ func TestBudgetsOfAnEnterprise(t *testing.T) {
 		t.Fatalf("without cost centres: %q %v", ids(u), err)
 	}
 	// A name that is not the enterprise's.
-	p.Enterprise = "acme"
+	p.Config["enterprise"] = "acme"
 	if _, err = e.s.PoolUsage(ctx, p, 2026, time.November); err == nil || !strings.Contains(err.Error(), "Check the name of the enterprise") ||
 		!strings.Contains(err.Error(), "manage_billing:enterprise") {
 		t.Fatalf("wrong enterprise: %v", err)
@@ -217,7 +217,7 @@ func TestIncludedMinutesOfThePlan(t *testing.T) {
 		{Product: "actions", SKU: "Actions Linux 16-core", Quantity: 500, UnitType: "Minutes", GrossAmount: 21, NetAmount: 21, OrganizationName: "acme", RepositoryName: "secret"}, // billed: not included
 		{Product: "actions", SKU: "Actions storage", Quantity: 900, UnitType: "GigabyteHours", GrossAmount: 3, DiscountAmount: 3, OrganizationName: "acme", RepositoryName: "relay"},
 	}
-	p := model.Pool{ID: 3, Name: "GitHub", Kind: model.PoolGitHub, AccountID: 61, Repo: "acme/relay", BudgetKind: model.BudgetFree}
+	p := model.Pool{ID: 3, Name: "GitHub", Kind: KindGitHub, AccountID: 61, Repo: "acme/relay", BudgetKind: model.BudgetFree}
 	u, err := e.s.PoolUsage(ctx, p, 2026, time.November)
 	if err != nil {
 		t.Fatal(err)
@@ -237,7 +237,7 @@ func TestIncludedMinutesOfThePlan(t *testing.T) {
 	other := linux("build", 5000, 0)
 	other.OrganizationName = "other-org"
 	e.gh.usage["enterprises/acme-inc"] = append(append([]usageItem{}, e.gh.usage["organizations/acme"]...), other)
-	p.BudgetKind, p.Enterprise = model.BudgetGitHub, "acme-inc"
+	p.BudgetKind, p.Config = model.BudgetGitHub, map[string]string{"enterprise": "acme-inc"}
 	if u, err = e.s.PoolUsage(ctx, p, 2026, time.November); err != nil {
 		t.Fatal(err)
 	}

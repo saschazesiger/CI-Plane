@@ -314,7 +314,7 @@ func (e *Engine) schedule(s *snapshot) bool {
 		if !found {
 			w, found, why = s.pick(z, caps, skip)
 		}
-		if e.hasPools() {
+		if len(e.Providers.All()) > 0 {
 			// A pool of a lower tier than the worker goes first, and in
 			// the same tier the one whose turn it is; without a worker,
 			// any pool that has room.
@@ -420,7 +420,7 @@ func (e *Engine) place(s *snapshot, j model.Job, w model.Worker, z model.Size, c
 		for _, p := range s.pools {
 			if p.WorkerID() == w.ID {
 				msg = fmt.Sprintf("Pool %s chosen (tier %d, %d of %d runners in use); starting the runner %s on a %s machine through %s",
-					p.Name, p.Tier, len(poolRunners(s.runners, p)), p.Max, r.Name, p.Machine(z.Name), p.Through())
+					p.Name, p.Tier, len(poolRunners(s.runners, p)), p.Max, r.Name, p.Machine(z.Name), e.Providers.About(p.Kind).Through(p))
 			}
 		}
 	}

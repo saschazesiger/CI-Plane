@@ -933,7 +933,7 @@ func TestRemoveRunnerAccountInUse(t *testing.T) {
 	var pool model.Pool
 	if err := e.st.Tx(func(tx *store.Tx) error {
 		var err error
-		pool, err = tx.AddPool(model.Pool{Name: "GitHub minutes", Kind: model.PoolGitHub, AccountID: 5, Repo: "acme/relay", Tier: 9, Max: 1, Enabled: true, Standard: "ubuntu-latest"})
+		pool, err = tx.AddPool(model.Pool{Name: "GitHub minutes", Kind: KindGitHub, AccountID: 5, Repo: "acme/relay", Tier: 9, Max: 1, Enabled: true, Standard: "ubuntu-latest"})
 		return err
 	}); err != nil {
 		t.Fatal(err)

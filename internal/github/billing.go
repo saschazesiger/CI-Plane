@@ -11,12 +11,10 @@ import (
 	"time"
 
 	"github.com/saschazesiger/CI-Plane/internal/api"
-	"github.com/saschazesiger/CI-Plane/internal/engine"
 	"github.com/saschazesiger/CI-Plane/internal/model"
+	"github.com/saschazesiger/CI-Plane/internal/provider"
 	"github.com/saschazesiger/CI-Plane/internal/store"
 )
-
-var _ engine.Billing = (*Service)(nil)
 
 // usageItem is one line of GitHub's usage report: one product and SKU on
 // one day in one repository.
@@ -52,7 +50,7 @@ type ghBudget struct {
 // maxBudgetPages bounds the budgets read: 100 a page.
 const maxBudgetPages = 10
 
-// PoolUsage implements engine.Billing. It reads the usage report of the
+// PoolUsage reads the usage report of the
 // owner of the pool's relay repository for one month: the report of the
 // stable API, which has no filter by repository, so one request covers
 // both the repository and the account as a whole. An organisation's report
@@ -70,7 +68,7 @@ func (s *Service) PoolUsage(ctx context.Context, p model.Pool, year int, month t
 	}
 	owner, _, _ := strings.Cut(p.Repo, "/")
 	if !a.Runners {
-		return u, fmt.Errorf("pools read their usage only through an account for runners: connect %s under Pools, Accounts for runners, and install its app on %s; the pool moves to it by itself", owner, p.Repo)
+		return u, fmt.Errorf("pools read their usage only through an account for runners: connect %s under Pools, Connections, and install its app on %s; the pool moves to it by itself", owner, p.Repo)
 	}
 	query := fmt.Sprintf("?year=%d&month=%d", year, int(month))
 	var c call
@@ -127,7 +125,7 @@ func (s *Service) PoolUsage(ctx context.Context, p model.Pool, year int, month t
 	if display != "" {
 		names = append(names, display)
 	}
-	u.Plan, u.IncludedMin = plan, model.IncludedMinutes(plan)
+	u.Plan, u.IncludedMin = plan, includedMinutes(plan)
 	items := rep.UsageItems
 	if p.Budget() == model.BudgetGitHub {
 		if !a.IsOrg() {
@@ -137,14 +135,14 @@ func (s *Service) PoolUsage(ctx context.Context, p model.Pool, year int, month t
 		for _, m := range u.Machines {
 			skus[skuKey(m.SKU)] = true
 		}
-		if p.Enterprise != "" {
-			if u.Budgets, err = s.enterpriseBudgets(ctx, a, p.Enterprise, names, p.Repo, skus); err != nil {
+		if p.Config[provider.FieldEnterprise] != "" {
+			if u.Budgets, err = s.enterpriseBudgets(ctx, a, p.Config[provider.FieldEnterprise], names, p.Repo, skus); err != nil {
 				return u, err
 			}
 			// The included minutes are the enterprise's, shared by its
 			// organisations. A person who may not see its usage sees that
 			// of the organisation only.
-			if all, err := s.enterpriseUsage(ctx, a, p.Enterprise, query); err == nil {
+			if all, err := s.enterpriseUsage(ctx, a, p.Config[provider.FieldEnterprise], query); err == nil {
 				items = all
 			} else if statusOf(err) == 0 {
 				return u, err

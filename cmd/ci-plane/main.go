@@ -116,9 +116,6 @@ func run(logger *log.Logger) error {
 		st      *store.Store
 		eng     *engine.Engine
 		svc     Services
-		relay   api.Relay
-		circle  api.CircleCI
-		depot   api.Depot
 		runners []func(context.Context) // what runs until shutdown
 		extra   http.Handler
 		webhook http.Handler
@@ -127,8 +124,8 @@ func run(logger *log.Logger) error {
 		sealer  server.Sealer
 		app     *server.App
 	)
-	// publicURL is the tunnel's address while it is connected; the relay
-	// asks for it long after the server is built.
+	// publicURL is the tunnel's address while it is connected; the providers
+	// ask for it long after the server is built.
 	publicURL := func() string {
 		if app == nil {
 			return ""
@@ -146,8 +143,7 @@ func run(logger *log.Logger) error {
 		}
 		defer d.Close()
 		st, eng = d.Store, d.Engine
-		svc = Services{Workers: d.Workers, GitHub: d.GitHub}
-		relay, circle, depot = d.Relay, d.CircleCI, d.Depot
+		svc = Services{Workers: d.Workers, GitHub: d.GitHub, Providers: eng.Providers}
 		runners = append(runners, d.Run)
 		extra = d.Pages
 		tunnel = d.Cloudflare
@@ -193,11 +189,7 @@ func run(logger *log.Logger) error {
 		}
 		eng = engine.New(st, svc.Forge, svc.Fleet)
 		eng.Logf = logger.Printf
-		eng.Relay, relay = svc.Relay, svc.Relay
-		eng.CircleCI, circle = svc.CircleCI, svc.CircleCI
-		eng.CircleCIBilling = svc.CircleCI
-		eng.Depot, eng.DepotBilling, depot = svc.Depot, svc.Depot, svc.Depot
-		eng.Billing = svc.Billing
+		eng.Providers = svc.Providers
 		webhook = svc.Webhook(eng.HandleJob)
 		runners = append(runners, eng.Run)
 		runners = append(runners, svc.Run...)
@@ -213,9 +205,8 @@ func run(logger *log.Logger) error {
 		AdminPassword: cfg.adminPassword,
 		Open:          cfg.demo && !cfg.demoFresh,
 		// GitHub delivers its webhooks without a login; they carry its
-		// signature, and runs of the relay workflow and jobs on CircleCI
-		// their OIDC token.
-		Bypass:        map[string]http.Handler{"/webhook": api.Webhooks(webhook, relay, circle)},
+		// signature, and the machines of pools their OIDC token.
+		Bypass:        map[string]http.Handler{"/webhook": api.Webhooks(webhook, svc.Providers)},
 		BypassLabel:   "webhook",
 		AccessSession: "24h",
 		Assets:        web.FS,
@@ -230,7 +221,7 @@ func run(logger *log.Logger) error {
 		return err
 	}
 	srv := api.New(api.Deps{
-		App: app, Store: st, Engine: eng, Workers: svc.Workers, GitHub: svc.GitHub, Relay: relay, CircleCI: circle, Depot: depot, Box: box,
+		App: app, Store: st, Engine: eng, Workers: svc.Workers, GitHub: svc.GitHub, Providers: svc.Providers, Box: box,
 		Version: version, Demo: cfg.demo && !cfg.demoFresh, Extra: extra, Logf: logger.Printf,
 	})
 	defer srv.Close()

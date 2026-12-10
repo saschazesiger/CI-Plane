@@ -174,6 +174,37 @@ export function taskSteps(task) {
     (task.state === 'done' && task.message ? alertHtml('success', '', esc(task.message)) : '');
 }
 
+/* ── Fields ────────────────────────────────────────────────────────── */
+
+/**
+ * A labelled field whose errors come under its key: an input with value and
+ * attrs, or the control that control(attributes) returns. hint is markup;
+ * prefix and suffix stand beside the input; outer goes on the field itself.
+ */
+export function field(id, key, label, { hint = '', value = '', attrs = '', prefix = '', suffix = '', control = null, outer = '' } = {}) {
+  const common = `class="ds-input" id="${id}" data-field="${esc(key)}"${hint ? ` aria-describedby="${id}-hint"` : ''}`;
+  const input = control ? control(common) : `<input ${common}${/autocomplete=/.test(attrs) ? '' : ' autocomplete="off"'} spellcheck="false" value="${esc(value)}" ${attrs}>`;
+  const group = prefix || suffix;
+  return `<div class="ds-field" ${outer}><label class="ds-field__label" for="${id}">${esc(label)}</label>` +
+    (group ? '<div class="ds-input-group">' : '') +
+    (prefix ? `<span class="ds-input-group__prefix" aria-hidden="true">${esc(prefix)}</span>` : '') + input +
+    (suffix ? `<span class="ds-input-group__suffix" aria-hidden="true">${esc(suffix)}</span>` : '') +
+    (group ? '</div>' : '') +
+    (hint ? `<small class="ds-field__hint" id="${id}-hint">${hint}</small>` : '') + '</div>';
+}
+
+/** A field with a choice of [value, text]. */
+export const selectField = (id, key, label, options, chosen, more = {}) => field(id, key, label, { ...more,
+  control: (common) => `<select ${common}>${options.map(([value, text]) => `<option value="${esc(value)}"${String(value) === String(chosen) ? ' selected' : ''}>${esc(text)}</option>`).join('')}</select>` });
+
+/** One choice of a group of .ds-radios; mark, a glyph, stands before it. */
+export const radio = (name, value, title, text, checked, mark = '') =>
+  `<label class="ds-radio"><input type="radio" name="${name}" value="${esc(value)}"${checked ? ' checked' : ''}>` +
+  `${mark ? `<span class="ds-radio__icon" aria-hidden="true">${mark}</span>` : ''}<span><strong>${esc(title)}</strong>${text ? `<small>${esc(text)}</small>` : ''}</span></label>`;
+
+/** A link to another site, in a tab of its own. */
+export const outLink = (url, text) => `<a href="${esc(url)}" target="_blank" rel="noopener">${esc(text)}${icon('external', 16)}</a>`;
+
 /* ── Feedback ──────────────────────────────────────────────────────── */
 
 export function toast(text, options = {}) {

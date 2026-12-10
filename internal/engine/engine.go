@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/saschazesiger/CI-Plane/internal/model"
+	"github.com/saschazesiger/CI-Plane/internal/provider"
 	"github.com/saschazesiger/CI-Plane/internal/store"
 )
 
@@ -125,93 +126,18 @@ type Forge interface {
 	RerunJob(ctx context.Context, accountID int64, repo string, runID, jobID int64, attempt int) error
 }
 
-// RunnerSpec is what a worker needs to start a runner.
-type RunnerSpec struct {
-	Name      string // also the prefix of every Docker object of the runner
-	JITConfig string
-	Image     string
-	DindImage string
-	// MemMB is the memory of the size: the minimum of the job where the
-	// worker holds each job in a slice of its own, and the limit of each
-	// container where it cannot. 0 = none.
-	MemMB int
-	// MemMaxMB is the most the job may use in its slice, all its containers
-	// together, and SliceMemMB what all runners of the worker together may
-	// use. 0 = no limit.
-	MemMaxMB   int
-	SliceMemMB int
-	// CPUPriority is one of model.CPUPriorities; empty means normal. CPU is
-	// never limited: a job may use every CPU nobody else wants, and the
-	// priority decides who gets it when the CPUs are contended.
-	CPUPriority string
-	// On a pool: the runs-on label of the machine the runner runs on, the
-	// pool's repository, whose relay workflow starts it there, and the app
-	// that starts that workflow (model.Pool.AccountID).
-	Machine      string
-	Repo         string
-	RelayAccount int64
-	// GitHubHosted says that the machine must be one of GitHub's own.
-	GitHubHosted bool
-	// Pool is the id of the pool the runner starts on; 0 on a worker.
-	Pool int64
-}
-
-// Container is the runner container of one runner on a worker.
-type Container struct {
-	Runner   string // runner name
-	Running  bool
-	ExitCode int
-	// Why is what a runner on a pool said last before it failed, where
-	// CI-Plane can read it and the person could not look it up.
-	Why string
-	// OOMKilled says that the kernel stopped a process of the runner for
-	// lack of memory. Where the job had a slice of its own, its counters
-	// tell why: OverLimit, a limit inside the job was reached (its own, or
-	// one it set on a container it started); MemoryFull, none was, so the
-	// runners of the worker together, or the server itself, were out of
-	// memory. Without the slice neither is known.
-	OOMKilled  bool
-	OverLimit  bool
-	MemoryFull bool
-}
-
-// WorkerStatus is the live view of a worker.
-type WorkerStatus struct {
-	Connected  bool
-	Error      string  // why it is not connected
-	At         int64   // time of the values below; 0 = none yet
-	Load1      float64 // load average over one minute
-	CPUPct     float64 // CPU in use, 0..100, over the last few seconds
-	CPUAvgPct  float64 // the same, smoothed over about a minute; 0 = not measured
-	MemAvailMB int
-	MemTotalMB int
-	CPUs       int // how many CPUs the server has; 0 = not reported
-	DiskFreeMB int
-	DiskMB     int
-}
-
-// BusyCPUs is how many of n CPUs are in use by anything on the server: the
-// higher of the current and the smoothed value, so that neither a short
-// pause of a busy server nor load that has only just begun is missed.
-func (st WorkerStatus) BusyCPUs(n int) float64 {
-	if st.At == 0 {
-		return 0
-	}
-	return float64(n) * min(max(st.CPUPct, st.CPUAvgPct, 0), 100) / 100
-}
+// What the workers and the providers of pools have in common is defined
+// with the providers.
+type (
+	Hosts        = provider.Hosts
+	RunnerSpec   = provider.RunnerSpec
+	Container    = provider.Container
+	WorkerStatus = provider.Status
+)
 
 // Fleet is the set of workers as the engine needs it.
 type Fleet interface {
-	// Start starts the containers of a runner. It first removes anything
-	// left under the same name, so it can be repeated.
-	Start(ctx context.Context, w model.Worker, spec RunnerSpec) error
-	// Remove removes every Docker object of a runner. nil if nothing is left.
-	Remove(ctx context.Context, w model.Worker, runner string) error
-	// List lists the runner containers on a worker, running or exited,
-	// including ones the engine does not know.
-	List(ctx context.Context, w model.Worker) ([]Container, error)
-	// Status returns the live view of a worker; it never blocks.
-	Status(workerID int64) WorkerStatus
+	Hosts
 	// Probe checks that the worker can run a container.
 	Probe(ctx context.Context, w model.Worker) error
 }
@@ -227,24 +153,9 @@ type Engine struct {
 	OnChange func()
 	// Logf, if set, receives diagnostics.
 	Logf func(format string, args ...any)
-	// Relay, if set, runs the runners of the pools (model.Pool) through
-	// the relay workflow on GitHub. Set it before Run.
-	Relay Hosts
-	// CircleCI, if set, runs the runners of the pools of kind
-	// model.PoolCircleCI through pipelines on CircleCI. Set it before Run.
-	CircleCI Hosts
-	// Depot, if set, runs the runners of the pools of kind model.PoolDepot
-	// in sandboxes of Depot. Set it before Run.
-	Depot Hosts
-	// Billing, if set, reads what GitHub bills for the pools of
-	// GitHub-hosted runners. Set it before Run.
-	Billing Billing
-	// CircleCIBilling, if set, reads the credits CircleCI counts for the
-	// pools on CircleCI. Set it before Run.
-	CircleCIBilling Billing
-	// DepotBilling, if set, reads the sandbox minutes Depot counts for the
-	// organisations of the pools on Depot. Set it before Run.
-	DepotBilling Billing
+	// Providers run the runners of the pools (model.Pool) and count their
+	// usage; nil: there are no pools. Set it before Run.
+	Providers *provider.Registry
 
 	now  func() int64
 	kick chan struct{}

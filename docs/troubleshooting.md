@@ -83,7 +83,8 @@ log: `docker logs ci-plane`.
 | *This repository is public* | A pool's runs show the names of your runners. | Use a private relay repository. |
 | *the runner did not connect to GitHub within 600 seconds* | The provider had no machine free, the minutes or the spending limit are used up, or the machine's label is wrong. | Open the run in the relay repository's *Actions* tab: its log says why. Check the label against the provider's list. |
 | *its run of the relay workflow failed or was cancelled* | The run ended with an error, for example a runner image that could not be pulled. | The run's log on GitHub says why. A pool cannot pull an image that needs a login. |
-| *Depot refused the token of the pool* | The API token of the organisation on Depot was removed, or is one of a project. | Enter a new one under **Pools → Organisations on Depot** ([Depot](pools.md#-depot)). |
+| *Depot refused the token of the pool* | The API token of the organisation on Depot was removed, or is one of a project. | Enter a new one with the pencil of the organisation under **Pools → Connections** ([Depot](pools.md#-depot)). |
+| *the connection of the pool is missing* | The token the pool used is gone. | Edit the pool: choose a connection, or enter a token ([Connections](pools.md#-connections)). |
 
 ## ⏳ Jobs
 

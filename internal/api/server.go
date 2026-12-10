@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/saschazesiger/CI-Plane/internal/engine"
+	"github.com/saschazesiger/CI-Plane/internal/provider"
 	"github.com/saschazesiger/CI-Plane/internal/secret"
 	"github.com/saschazesiger/CI-Plane/internal/store"
 )
@@ -29,13 +30,10 @@ type Deps struct {
 	Engine  *engine.Engine
 	Workers Workers
 	GitHub  GitHub
-	Relay   Relay // runs the runners of the pools; may be nil
-	// CircleCI runs the runners of the pools on CircleCI; may be nil.
-	CircleCI CircleCI
-	// Depot runs the runners of the pools on Depot; may be nil.
-	Depot   Depot
-	Box     *secret.Box // the tokens that read the billing of personal accounts; may be nil
-	Version string
+	// Providers run the runners of the pools; nil: there are none.
+	Providers *provider.Registry
+	Box       *secret.Box // seals the tokens the person enters
+	Version   string
 
 	// Demo marks the demo: the setup assistant counts the password as done.
 	Demo bool
@@ -71,13 +69,6 @@ func New(d Deps) *Server {
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{d: d, ctx: ctx, cancel: cancel}
 	s.tasks = newTasks(ctx, func() { d.App.Notify("tasks") })
-	// The one account of CircleCI of earlier versions becomes the first of
-	// a list, before anything reads it.
-	if d.Store != nil {
-		if err := d.Store.Tx(MigrateCircleAccounts); err != nil {
-			d.Logf("api: move the account of CircleCI: %v", err)
-		}
-	}
 	if d.Engine != nil {
 		prev := d.Engine.OnChange
 		d.Engine.OnChange = func() {
@@ -179,10 +170,9 @@ func (s *Server) routes() {
 	app.HandleFunc("DELETE /api/pools/{id}", s.removePool)
 	app.HandleFunc("POST /api/pools/{id}/check", s.checkPool)
 	app.HandleFunc("POST /api/pools/{id}/resume", s.resumePool)
-	app.HandleFunc("POST /api/circleci-accounts", s.addCircleAccount)
-	app.HandleFunc("DELETE /api/circleci-accounts/{id}", s.removeCircleAccount)
-	app.HandleFunc("POST /api/depot-accounts", s.addDepotAccount)
-	app.HandleFunc("DELETE /api/depot-accounts/{id}", s.removeDepotAccount)
+	app.HandleFunc("POST /api/connections", s.addConnection)
+	app.HandleFunc("PATCH /api/connections/{id}", s.editConnection)
+	app.HandleFunc("DELETE /api/connections/{id}", s.removeConnection)
 	app.HandleFunc("GET /api/jobs", s.listJobs)
 	app.HandleFunc("GET /api/jobs/{id}", s.getJob)
 
@@ -288,31 +278,26 @@ func pathID(w http.ResponseWriter, r *http.Request) (int64, bool) {
 
 // Webhooks answers the paths Cloudflare Access lets through without a login
 // (the server's bypass path /webhook): GitHub's webhooks, checked by their
-// signature, and below them /webhook/relay, where runs of the relay
-// workflow collect their runner with the run's OIDC token as proof.
-func Webhooks(webhook http.Handler, relay Relay, circle CircleCI) http.Handler {
+// signature, and below them one path for each provider whose machines ask
+// for their runner; it checks itself who asks.
+func Webhooks(webhook http.Handler, providers *provider.Registry) http.Handler {
+	paths := map[string]http.Handler{}
+	for _, p := range providers.All() {
+		if h, ok := p.(provider.Webhook); ok {
+			paths["/webhook/"+h.Path()] = h
+		}
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/webhook":
-			if webhook == nil {
-				http.Error(w, "webhooks are not set up", http.StatusServiceUnavailable)
-				return
-			}
-			webhook.ServeHTTP(w, r)
-		case "/webhook/relay":
-			if relay == nil {
-				http.Error(w, "pools of other providers are not available here", http.StatusServiceUnavailable)
-				return
-			}
-			relay.ServeHTTP(w, r)
-		case "/webhook/circleci":
-			if circle == nil {
-				http.Error(w, "pools on CircleCI are not available here", http.StatusServiceUnavailable)
-				return
-			}
-			circle.ServeHTTP(w, r)
-		default:
+		h, ok := paths[r.URL.Path]
+		switch {
+		case ok:
+			h.ServeHTTP(w, r)
+		case r.URL.Path != "/webhook":
 			http.NotFound(w, r)
+		case webhook == nil:
+			http.Error(w, "webhooks are not set up", http.StatusServiceUnavailable)
+		default:
+			webhook.ServeHTTP(w, r)
 		}
 	})
 }

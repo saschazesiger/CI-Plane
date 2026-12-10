@@ -8,29 +8,31 @@ import (
 	"time"
 
 	"github.com/saschazesiger/CI-Plane/internal/model"
+	"github.com/saschazesiger/CI-Plane/internal/provider"
 	"github.com/saschazesiger/CI-Plane/internal/store"
 )
 
 // snapshot is the state one pass works on.
 type snapshot struct {
-	now      int64
-	set      model.Settings
-	accounts map[int64]model.Account
-	repos    map[int64]model.Repo
-	workers  []model.Worker
-	worker   map[int64]model.Worker
-	status   map[int64]WorkerStatus
-	runners  []model.Runner
-	jobs     []model.Job
-	job      map[int64]model.Job
-	pools    []model.Pool // by tier, then position
+	now       int64
+	providers *provider.Registry
+	set       model.Settings
+	accounts  map[int64]model.Account
+	repos     map[int64]model.Repo
+	workers   []model.Worker
+	worker    map[int64]model.Worker
+	status    map[int64]WorkerStatus
+	runners   []model.Runner
+	jobs      []model.Job
+	job       map[int64]model.Job
+	pools     []model.Pool // by tier, then position
 	// turns is when a worker or pool was last given a job, by worker id:
 	// in a tier, the one for which it is the longest ago goes next.
 	turns map[int64]int64
 }
 
 func (e *Engine) load() (*snapshot, error) {
-	s := &snapshot{now: e.now(), accounts: map[int64]model.Account{}, repos: map[int64]model.Repo{},
+	s := &snapshot{now: e.now(), providers: e.Providers, accounts: map[int64]model.Account{}, repos: map[int64]model.Repo{},
 		worker: map[int64]model.Worker{}, status: map[int64]WorkerStatus{}, job: map[int64]model.Job{}}
 	err := e.st.View(func(tx *store.Tx) error {
 		var err error
@@ -81,9 +83,7 @@ func (e *Engine) load() (*snapshot, error) {
 		// Not in s.workers: a pool has no load to measure and is picked by
 		// rules of its own (pickPool).
 		s.worker[p.WorkerID()] = poolWorker(p)
-		if h := e.poolHosts(p.Kind); h != nil {
-			s.status[p.WorkerID()] = h.Status(p.WorkerID())
-		}
+		s.status[p.WorkerID()] = e.hostsOf(p.Kind).Status(p.WorkerID())
 	}
 	for _, j := range s.jobs {
 		s.job[j.ID] = j
@@ -438,9 +438,7 @@ func (e *Engine) provision(ctx context.Context, r model.Runner) time.Duration {
 	if model.IsPool(w.ID) {
 		// The machine is all the job gets there: nothing to limit or rank.
 		spec.MemMB, spec.MemMaxMB, spec.SliceMemMB, spec.CPUPriority = 0, 0, 0, ""
-		spec.Machine, spec.Repo, spec.RelayAccount = pool.Machine(sizeName(set, r.Size)), pool.Repo, pool.AccountID
-		spec.GitHubHosted = pool.Kind == model.PoolGitHub
-		spec.Pool = pool.ID
+		spec.Pool, spec.Machine = pool.ID, pool.Machine(sizeName(set, r.Size))
 	}
 	if err := fleet.Start(ctx, w, spec); err != nil {
 		// A worker that is not reachable did not fail to start anything.
@@ -448,7 +446,7 @@ func (e *Engine) provision(ctx context.Context, r model.Runner) time.Duration {
 		if model.IsPool(w.ID) {
 			what = ""
 		}
-		e.failStart(r.ID, what+err.Error(), fleet.Status(w.ID).Connected && !errors.Is(err, ErrPassing))
+		e.failStart(r.ID, what+err.Error(), fleet.Status(w.ID).Connected && !errors.Is(err, provider.ErrPassing))
 		return 0
 	}
 	_ = e.st.Tx(func(tx *store.Tx) error {
@@ -807,7 +805,7 @@ func (e *Engine) clean(ctx context.Context, r model.Runner) time.Duration {
 		}
 		cur.State, cur.RemovedAt = model.RunnerRemoved, e.now()
 		event(tx, model.LevelInfo, "runner.removed", "Runner "+cur.Name+" and everything it created were removed", cur.JobID, cur.ID, cur.WorkerID)
-		if err := poolUsed(tx, cur, e.now()); err != nil {
+		if err := e.poolUsed(tx, cur, e.now()); err != nil {
 			return err
 		}
 		return tx.SaveRunner(cur)
@@ -894,7 +892,7 @@ func (e *Engine) compareContainers(ctx context.Context, w model.Worker, list []C
 		case model.IsPool(w.ID) && c.ExitCode == 0:
 			what = "its " + run + " ended"
 		case model.IsPool(w.ID) && c.Why != "":
-			what = "its " + run + " on " + where + " said: " + c.Why
+			what = "its " + run + " said: " + c.Why
 		case model.IsPool(w.ID):
 			what = "its " + run + " failed or was cancelled; its log on " + where + " says why"
 		case ok:
@@ -944,7 +942,7 @@ func (e *Engine) compareContainers(ctx context.Context, w model.Worker, list []C
 			continue
 		}
 		if model.IsPool(w.ID) && !c.Running {
-			continue // an ended run of the relay workflow leaves nothing behind
+			continue // an ended run leaves nothing behind
 		}
 		name := name
 		e.spawn(ctx, "orphan:"+name, 5*time.Minute, func(ctx context.Context) time.Duration {
@@ -966,7 +964,7 @@ func (e *Engine) compareContainers(ctx context.Context, w model.Worker, list []C
 			}
 			_ = e.st.Tx(func(tx *store.Tx) error {
 				if model.IsPool(w.ID) {
-					event(tx, model.LevelWarn, "pool.orphan", "Stopped a run of the relay workflow, a pipeline on CircleCI or a sandbox on Depot for "+name+", which no runner belongs to", 0, "", 0)
+					event(tx, model.LevelWarn, "pool.orphan", "Stopped "+name+" on a pool: no runner belongs to it", 0, "", 0)
 					return nil
 				}
 				event(tx, model.LevelWarn, "worker.orphan", "Removed leftover containers of "+name+", which no runner belongs to", 0, "", w.ID)

@@ -4,7 +4,6 @@ package model
 
 import (
 	"sort"
-	"strconv"
 	"strings"
 )
 
@@ -362,10 +361,6 @@ func (s Settings) TwoSizes() (Settings, bool) {
 	return s, true
 }
 
-// RelayWorkflow is the file name of the relay workflow, in .github/workflows
-// of the relay repository of a pool.
-const RelayWorkflow = "ci-plane-relay.yml"
-
 // SizeByName returns the size that a name or an alias means.
 func (s Settings) SizeByName(name string) (Size, bool) {
 	for _, z := range s.Sizes {
@@ -447,245 +442,68 @@ func Serves(runnerLabels, jobLabels []string) bool {
 	return true
 }
 
-// Pool kinds: who runs the machines of a pool. The first three run GitHub
-// Actions jobs, so such a pool differs from another only in the machine
-// labels of its relay workflow; the kind is the preset the person started
-// from. CircleCI is a CI of its own: its runners start through a pipeline
-// of a CircleCI project (CircleCIPool) instead of the relay workflow. Depot
-// hands out machines through its API, its sandboxes: no repository and no
-// workflow is in between (DepotPool).
-const (
-	PoolGitHub     = "github"     // GitHub-hosted runners, standard or larger
-	PoolBlacksmith = "blacksmith" // Blacksmith runners
-	PoolCustom     = "custom"     // any other provider with a runs-on label
-	PoolCircleCI   = "circleci"   // machines of CircleCI, by resource class
-	PoolDepot      = "depot"      // sandboxes of Depot, by CPUs and memory
-)
-
-// ValidPoolKind reports whether k is one of the pool kinds.
-func ValidPoolKind(k string) bool {
-	return k == PoolGitHub || k == PoolBlacksmith || k == PoolCustom || k == PoolCircleCI || k == PoolDepot
+// Connection is an API token of the person at a provider of runners, kept
+// sealed under provider.TokenName(ID), and what it belongs to. Pools of its
+// kind start their runners with it.
+type Connection struct {
+	ID   int64  `json:"id"`
+	Kind string `json:"kind"` // the kind of pools it is for
+	// ExternalID is the provider's own name of what the token belongs to:
+	// an organisation, a person. The same one again is the same connection.
+	ExternalID string `json:"externalId"`
+	Name       string `json:"name"`
+	// Scopes are the organisations the token sees, where the provider says
+	// it, like gh/acme.
+	Scopes    []string `json:"scopes"`
+	CreatedAt int64    `json:"createdAt"`
 }
 
-// CircleCIPool is where the runners of a CircleCI pool start: a pipeline of
-// a CircleCI project whose .circleci/config.yml is the one CI-Plane shows.
-// The pool's Standard and Large are resource classes of CircleCI's machine
-// executor, like large.
-type CircleCIPool struct {
-	// Project is the project's slug as CircleCI's API names it, like
-	// gh/acme/ci-plane-relay, or circleci/<organization id>/<project id>
-	// for a project connected through CircleCI's GitHub App.
-	Project string `json:"project"`
-	// DefinitionID is the pipeline definition that starts the runners,
-	// from the project's settings (Project Settings, Pipelines). Needed for
-	// projects whose slug starts with circleci/; empty: the project's
-	// default pipeline on its default branch.
-	DefinitionID string `json:"definitionId"`
-	// Branch is the branch with the config; empty: the default branch.
-	Branch string `json:"branch"`
-	// OrgID and ProjectID are CircleCI's ids of the project and its
-	// organisation, read with the token when the pool is saved: the OIDC
-	// tokens of its jobs name them.
-	OrgID     string `json:"orgId"`
-	ProjectID string `json:"projectId"`
-	// AccountID is the account of CircleCI (api.CircleAccount) whose token
-	// sets the project up and starts its pipelines; 0: the one that sees
-	// the project's organisation.
-	AccountID int64 `json:"accountId"`
-}
+// UnknownOwner starts the ExternalID of a connection of an earlier version
+// that did not keep whose token it is. Its next token says it.
+const UnknownOwner = "unknown:"
 
-// DepotPool is where the runners of a Depot pool start: in sandboxes of an
-// organisation on Depot, one per runner. The pool's Standard and Large are
-// sizes of sandboxes, like 2x8 (see DepotMachine).
-type DepotPool struct {
-	// AccountID is the organisation on Depot (api.DepotAccount) whose token
-	// starts the sandboxes.
-	AccountID int64 `json:"accountId"`
-	// Plan is the plan of that organisation, one of the Depot plans: how
-	// many sandbox minutes a month come with it. Depot does not say it
-	// through its API.
-	Plan string `json:"plan"`
-}
-
-// The plans of Depot.
-const (
-	DepotDeveloper = "developer"
-	DepotStartup   = "startup"
-	DepotBusiness  = "business" // minutes and prices by contract
-)
-
-// ValidDepotPlan reports whether s is one of Depot's plans.
-func ValidDepotPlan(s string) bool {
-	return s == DepotDeveloper || s == DepotStartup || s == DepotBusiness
-}
-
-// DepotIncluded is how many sandbox minutes a month come with a plan of
-// Depot, counted at 2 CPUs; 0 for a plan by contract. Sandboxes and Depot CI
-// share them.
-func DepotIncluded(plan string) int {
-	switch plan {
-	case DepotDeveloper:
-		return 2000
-	case DepotStartup:
-		return 20000
+// Sees reports whether the token sees an organisation of that name.
+func (c Connection) Sees(owner string) bool {
+	for _, s := range c.Scopes {
+		if owner != "" && strings.EqualFold(s[strings.LastIndex(s, "/")+1:], owner) {
+			return true
+		}
 	}
-	return 0
-}
-
-// DepotMinuteUSD is what a minute of a sandbox with 2 CPUs costs on Depot
-// once the included ones are used up: $0.00005 per CPU and second.
-const DepotMinuteUSD = 0.006
-
-// DepotMachine is a size of Depot's sandboxes: 4x16 is 4 CPUs and 16 GB of
-// memory, 4x16-arm the same on ARM.
-type DepotMachine struct {
-	CPUs, MemGB int
-	ARM         bool
-}
-
-// ParseDepotMachine reads a size like 4x16 or 4x16-arm. Sandboxes have 2 to
-// 64 CPUs and up to 4 GB of memory for each.
-func ParseDepotMachine(s string) (DepotMachine, bool) {
-	var m DepotMachine
-	size, arm := strings.CutSuffix(s, "-arm")
-	cpus, mem, ok := strings.Cut(size, "x")
-	if !ok {
-		return m, false
-	}
-	var err1, err2 error
-	m.CPUs, err1 = strconv.Atoi(cpus)
-	m.MemGB, err2 = strconv.Atoi(mem)
-	m.ARM = arm
-	if err1 != nil || err2 != nil || m.CPUs < 2 || m.CPUs > 64 || m.CPUs%2 != 0 || m.MemGB < 4 || m.MemGB > 4*m.CPUs {
-		return DepotMachine{}, false
-	}
-	return m, true
-}
-
-// Rate is how many of the plan's sandbox minutes a minute on the machine
-// uses: Depot counts them at 2 CPUs.
-func (m DepotMachine) Rate() float64 { return float64(m.CPUs) / 2 }
-
-// IsCircleCI reports whether the pool runs its runners on CircleCI.
-func (p Pool) IsCircleCI() bool { return p.Kind == PoolCircleCI }
-
-// IsDepot reports whether the pool runs its runners in sandboxes of Depot.
-func (p Pool) IsDepot() bool { return p.Kind == PoolDepot }
-
-// IsRelay reports whether the pool runs its runners through the relay
-// workflow in a repository on GitHub.
-func (p Pool) IsRelay() bool { return !p.IsCircleCI() && !p.IsDepot() }
-
-// Through names where the pool starts its runners, for messages: the relay
-// repository, the CircleCI project, or Depot.
-func (p Pool) Through() string {
-	switch {
-	case p.IsCircleCI():
-		return "the CircleCI project " + p.CircleCI.Project
-	case p.IsDepot():
-		return "Depot"
-	}
-	return p.Repo
-}
-
-// RunNoun is what runs one runner of the pool, for messages: a run of the
-// relay workflow, a pipeline on CircleCI, or a sandbox on Depot.
-func (p Pool) RunNoun() string {
-	switch {
-	case p.IsCircleCI():
-		return "pipeline on CircleCI"
-	case p.IsDepot():
-		return "sandbox on Depot"
-	}
-	return "run of the relay workflow"
-}
-
-// Counter names who counts the pool's usage and keeps the logs of its
-// runs, for messages.
-func (p Pool) Counter() string {
-	switch {
-	case p.IsCircleCI():
-		return "CircleCI"
-	case p.IsDepot():
-		return "Depot"
-	}
-	return "GitHub"
-}
-
-// Runs says where the person sees what happened to the runs of the pool.
-func (p Pool) Runs() string {
-	if p.IsCircleCI() {
-		return "The latest pipelines of the CircleCI project " + p.CircleCI.Project + " show what happened there"
-	}
-	if p.IsDepot() {
-		return "The latest sandboxes of the organisation on Depot show what happened there"
-	}
-	return "The latest runs of " + RelayWorkflow + " in " + p.Repo + " show what happened there"
-}
-
-// DefaultRunLimitMin is how long a run of the relay workflow may take
-// (timeout-minutes): six hours, GitHub's own limit.
-const DefaultRunLimitMin = 360
-
-// depotRunLimitMin is how long a sandbox of Depot may live: a day.
-const depotRunLimitMin = 24 * 60
-
-// RunLimit is how many minutes a runner may live on the pool before the
-// provider ends it: RunLimitMin, or six hours; a day on Depot.
-func (p Pool) RunLimit() int {
-	if p.IsDepot() {
-		return depotRunLimitMin
-	}
-	if p.RunLimitMin <= 0 {
-		return DefaultRunLimitMin
-	}
-	return p.RunLimitMin
+	return false
 }
 
 // Pool is a source of runners that CI-Plane does not run itself: machines of
-// GitHub or of another provider of GitHub Actions runners. CI-Plane starts a
-// runner there by running the relay workflow in the pool's repository on a
-// machine of the pool. To the scheduler a pool is one more worker with a
-// tier: it is used when no worker or pool of a lower tier has room.
+// a provider (package provider). To the scheduler a pool is one more worker
+// with a tier: it is used when nothing of a lower tier has room.
 type Pool struct {
 	ID   int64  `json:"id"`
 	Name string `json:"name"`
-	Kind string `json:"kind"` // one of the pool kinds
-	// AccountID is the app that starts the relay workflow: a runner account
-	// as a rule, or an account of the repository integration. 0 (pools of
-	// earlier versions): the integration account that sees Repo.
+	Kind string `json:"kind"` // who runs its machines: provider.About.Kind
+	// AccountID is the account for runners whose app sees Repo; both empty
+	// where a provider needs no repository.
 	AccountID int64  `json:"accountId"`
-	Repo      string `json:"repo"`     // owner/name of the private repository with the relay workflow
-	Tier      int    `json:"tier"`     // 1 is used first; workers of the same tier go first
-	Position  int    `json:"position"` // order inside a tier
-	Enabled   bool   `json:"enabled"`
-	AfterSec  int    `json:"afterSec"` // only for jobs that have waited this long; 0 = at once
-	Max       int    `json:"max"`      // runners at the same time
-	Standard  string `json:"standard"` // runs-on label of the machine for standard jobs
-	Large     string `json:"large"`    // the same for large jobs; empty = they do not go here
+	Repo      string `json:"repo"` // owner/name of the private repository its runners start from
+	// ConnectionID is the Connection it uses; 0 where a provider needs none.
+	ConnectionID int64  `json:"connectionId"`
+	Plan         string `json:"plan"` // of the provider (provider.About.Plans)
+	// Config holds the settings of the provider's own (provider.About.Fields)
+	// and what the provider noted for itself. Nil if there are none.
+	Config map[string]string `json:"config"`
+
+	Tier     int    `json:"tier"`     // 1 is used first; a tier takes turns
+	Position int    `json:"position"` // order inside a tier, for the eye
+	Enabled  bool   `json:"enabled"`
+	AfterSec int    `json:"afterSec"` // only for jobs that have waited this long; 0 = at once
+	Max      int    `json:"max"`      // runners at the same time
+	Standard string `json:"standard"` // machine for standard jobs, as the provider names it
+	Large    string `json:"large"`    // the same for large jobs; empty = they do not go here
 	// BudgetKind says what limits the pool per calendar month (UTC): one of
-	// the budget kinds; empty is BudgetMinutes.
-	BudgetKind string `json:"budgetKind"`
-	// BudgetMin is how many minutes of runner time the pool may use per
-	// month under BudgetMinutes; 0 = no limit.
-	BudgetMin int `json:"budgetMin"`
-	// BudgetUSD is how many US dollars the pool may cost per month under
-	// BudgetDollars, as GitHub bills them.
-	BudgetUSD int `json:"budgetUsd"`
-	// BudgetCredits is how many credits of CircleCI the pool may use per
-	// month under BudgetCredits, like the 30,000 of the Free plan.
-	BudgetCredits int `json:"budgetCredits"`
-	// Enterprise is the slug of the enterprise the relay repository's
-	// organisation belongs to, for BudgetGitHub: such an organisation has
-	// its budgets there. Empty: the budgets of the organisation itself.
-	Enterprise string `json:"enterprise"`
-	// RunLimitMin is how long the provider lets a run take, in minutes: on
-	// CircleCI, the longest job of the plan. 0: six hours.
-	RunLimitMin int `json:"runLimitMin"`
-	// CircleCI is where a pool of kind PoolCircleCI starts its runners.
-	CircleCI CircleCIPool `json:"circleci"`
-	// Depot is where a pool of kind PoolDepot starts its runners.
-	Depot DepotPool `json:"depot"`
+	// the budget kinds. Each kind has its own amount, and keeps it while
+	// another one is chosen.
+	BudgetKind    string `json:"budgetKind"`
+	BudgetMin     int    `json:"budgetMin"`
+	BudgetUSD     int    `json:"budgetUsd"`
+	BudgetCredits int    `json:"budgetCredits"`
 
 	// Kept by the engine.
 	Month       string `json:"month"`       // the month UsedSec belongs to, like 2026-11
@@ -694,92 +512,85 @@ type Pool struct {
 	PausedUntil int64  `json:"pausedUntil"` // no runner is started before; 0 = not paused
 	PauseReason string `json:"pauseReason"` // why the last start failed
 	CreatedAt   int64  `json:"createdAt"`
-	// Usage is what GitHub counts of the pool's Actions minutes, read now
-	// and then; only for pools of GitHub-hosted runners.
+	// Usage is what its provider counts, read now and then.
 	Usage PoolUsage `json:"usage"`
 }
 
-// The budget kinds of a pool. All but BudgetMinutes rest on what the
-// provider counts, so they are for pools of GitHub-hosted runners, on
-// CircleCI and on Depot only.
-const (
-	BudgetMinutes = "minutes" // runner minutes; CI-Plane counts them, GitHub's count too where it can read it
-	BudgetDollars = "dollars" // US dollars billed for the relay repository's Actions minutes, or by Depot for sandboxes beyond the plan
-	BudgetFree    = "free"    // only the minutes included in the plan of the owner, or of the organisation on Depot
-	BudgetGitHub  = "github"  // the budgets set on GitHub that stop usage
-	// BudgetCredits is CircleCI's credits, for pools on CircleCI: what
-	// CircleCI counts for the pipelines of the pool's project.
-	BudgetCredits = "credits"
-)
-
-// ValidBudgetKind reports whether k is one of the budget kinds.
-func ValidBudgetKind(k string) bool {
-	return k == BudgetMinutes || k == BudgetDollars || k == BudgetFree || k == BudgetGitHub || k == BudgetCredits
+// Owner is the owner of the pool's repository, "" without one.
+func (p Pool) Owner() string {
+	owner, _, _ := strings.Cut(p.Repo, "/")
+	return owner
 }
 
-// Budget is the kind of the pool's budget, BudgetMinutes for pools of
-// earlier versions.
+// The budget kinds of a pool. Which of them a pool can have, its provider
+// says (provider.About.Budgets).
+const (
+	BudgetNone    = "none"    // no limit
+	BudgetMinutes = "minutes" // minutes of its runners, as CI-Plane counts them
+	// The others rest on what the provider counts.
+	BudgetFree    = "free"    // only the minutes its plan includes
+	BudgetDollars = "dollars" // US dollars beyond them
+	BudgetCredits = "credits" // credits of the provider
+	BudgetGitHub  = "github"  // the budgets set on GitHub that stop usage
+)
+
+// Budget is the kind of the pool's budget, BudgetNone if none is set.
 func (p Pool) Budget() string {
 	if p.BudgetKind == "" {
-		return BudgetMinutes
+		return BudgetNone
 	}
 	return p.BudgetKind
 }
 
 // UsesBilling reports whether the pool's budget rests on what its provider
-// counts (GitHub's billing, CircleCI's credits), so that it takes no jobs
-// while CI-Plane cannot read it.
-func (p Pool) UsesBilling() bool { return p.Budget() != BudgetMinutes }
+// counts, so that it takes no jobs while CI-Plane cannot read it.
+func (p Pool) UsesBilling() bool { b := p.Budget(); return b != BudgetNone && b != BudgetMinutes }
 
-// PoolUsage is GitHub's account of the Actions minutes of a pool in one
-// month: those of its relay repository, priced per machine, and what the
-// owner pays for Actions minutes as a whole.
+// PoolUsage is what a provider counts of a pool in one month. A provider
+// fills in what it knows.
 type PoolUsage struct {
 	Month string `json:"month"` // like 2026-11; the numbers belong to it
 	At    int64  `json:"at"`    // when they were read; 0 = never
 	Tried int64  `json:"tried"` // when the last reading began, whether it worked or not
-	// Of the relay repository.
-	Minutes float64 `json:"minutes"`
-	// RateUSD is the list price of a minute of the relay repository in the
-	// latest reading that had minutes, this month or before: the price of
-	// the minutes GitHub does not show yet.
-	RateUSD  float64        `json:"rateUsd"`
-	GrossUSD float64        `json:"grossUsd"` // at the list price
-	NetUSD   float64        `json:"netUsd"`   // billed, after the included minutes
-	Machines []MachineUsage `json:"machines"` // per SKU, most minutes first
-	// AccountNetUSD is what the owner is billed for Actions minutes this
-	// month, over all repositories: above zero, the included minutes are
-	// used up.
-	AccountNetUSD float64 `json:"accountNetUsd"`
-	// Plan is the plan of the relay repository's owner on GitHub, like
-	// enterprise, and IncludedMin the Actions minutes a month that come
-	// with it; 0 = not known. IncludedUsedMin is how many of them are used:
-	// the minutes of private repositories that GitHub did not bill, of the
-	// owner or, where the pool names one, of its whole enterprise. Public
-	// repositories use none.
+	// OwnSec is the runner time of the pool's finished runners when it was
+	// read: what comes on top since is not in the numbers yet.
+	OwnSec int64 `json:"ownSec"`
+
+	// Of the pool: its minutes, and what they cost at the list price and
+	// after the included minutes, per machine too.
+	Minutes  float64        `json:"minutes"`
+	GrossUSD float64        `json:"grossUsd"`
+	NetUSD   float64        `json:"netUsd"`
+	Machines []MachineUsage `json:"machines"` // most minutes first
+	Credits  float64        `json:"credits"`
+	// RateUSD and CreditRate are the price of a minute in the latest
+	// reading that had minutes, this month or before.
+	RateUSD    float64 `json:"rateUsd"`
+	CreditRate float64 `json:"creditRate"`
+
+	// Of the account the pool uses, with everything else that uses it: its
+	// plan, the minutes a month that come with it (0 = not known), how many
+	// of them are used, and what is billed beyond them.
 	Plan            string  `json:"plan"`
 	IncludedMin     int     `json:"includedMin"`
 	IncludedUsedMin float64 `json:"includedUsedMin"`
-	// Budgets are the budgets on GitHub that cover the relay repository's
-	// Actions minutes; read only for BudgetGitHub.
-	Budgets []GitHubBudget `json:"budgets"`
-	// Of a pool on CircleCI: the credits CircleCI counts for the pipelines
-	// of its project this month (Minutes are their minutes), the credits a
-	// minute cost in the latest reading that had any, this month or before,
-	// and the runner time CI-Plane had counted for the pool's runners that
-	// had ended when it was read, which CircleCI's credits already cover.
-	Credits    float64 `json:"credits"`
-	CreditRate float64 `json:"creditRate"`
-	OwnSec     int64   `json:"ownSec"`
-	// Of a pool on Depot, IncludedUsedMin is how many sandbox minutes the
-	// whole organisation used in Depot's current billing period, beyond
-	// IncludedMin too, and PeriodEnd when that period ends (Unix ms).
+	AccountNetUSD   float64 `json:"accountNetUsd"`
+	// PeriodEnd is when the minutes start anew (Unix ms), where that is not
+	// the first of the month.
 	PeriodEnd int64 `json:"periodEnd"`
+	// Budgets are the budgets set on GitHub that cover the pool; read only
+	// for BudgetGitHub.
+	Budgets []GitHubBudget `json:"budgets"`
+
 	// Error says why the last reading failed, and since when readings fail;
 	// the numbers above are those of the last one that worked.
 	Error        string `json:"error"`
 	FailingSince int64  `json:"failingSince"`
 }
+
+// None reports whether there is no reading, not even a failed one: the pool
+// is new, or was changed.
+func (u PoolUsage) None() bool { return u.At == 0 && u.Error == "" }
 
 // MachineUsage is the Actions minutes of one SKU, like actions_linux.
 type MachineUsage struct {
@@ -798,21 +609,6 @@ type GitHubBudget struct {
 	AmountUSD   int     `json:"amountUsd"`
 	ConsumedUSD float64 `json:"consumedUsd"`
 	Stop        bool    `json:"stop"` // GitHub stops usage once it is used up
-}
-
-// IncludedMinutes is how many Actions minutes a month come with a plan of
-// GitHub, by its name in the API; 0 for a plan CI-Plane does not know.
-// GitHub publishes them, but not through its API.
-func IncludedMinutes(plan string) int {
-	switch strings.ToLower(plan) {
-	case "free":
-		return 2000
-	case "pro", "team":
-		return 3000
-	case "enterprise":
-		return 50000
-	}
-	return 0
 }
 
 // NoPaidUsage reports whether the budget lets nothing be billed: it stops

@@ -1,5 +1,6 @@
-// Package circleci runs runners of CI-Plane on machines of CircleCI: the
-// pools of kind model.PoolCircleCI. Starting a runner triggers a pipeline of
+// Package circleci runs runners of CI-Plane on machines of CircleCI. It is a
+// provider of pools (package provider); about.go describes it. Starting a
+// runner triggers a pipeline of
 // the pool's CircleCI project with the runner's name; its one job proves
 // with its OIDC token which pipeline it is and collects the runner's
 // configuration and the script that starts its containers (ServeHTTP), the
@@ -20,9 +21,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/saschazesiger/CI-Plane/internal/api"
-	"github.com/saschazesiger/CI-Plane/internal/engine"
 	"github.com/saschazesiger/CI-Plane/internal/model"
+	"github.com/saschazesiger/CI-Plane/internal/provider"
 	"github.com/saschazesiger/CI-Plane/internal/secret"
 	"github.com/saschazesiger/CI-Plane/internal/store"
 )
@@ -33,11 +33,6 @@ import (
 //
 //go:embed config.yml
 var ConfigYAML string
-
-var (
-	_ engine.Hosts = (*Service)(nil)
-	_ api.CircleCI = (*Service)(nil)
-)
 
 const (
 	// recent is how long a pipeline that was just triggered counts as
@@ -60,7 +55,11 @@ type Service struct {
 	// Script returns the shell script that starts the containers of a
 	// runner, the same one a worker gets. It reads the runner's
 	// configuration as the first line of its input.
-	Script func(engine.RunnerSpec) string
+	Script func(provider.RunnerSpec) string
+	// WriteFile writes a file of CI-Plane's into the repository of a pool
+	// through the app of an account for runners; replace says whether a
+	// different file there may be replaced.
+	WriteFile func(ctx context.Context, accountID int64, repo, path, content, what string, replace func(old string) bool) error
 
 	st   *store.Store
 	box  *secret.Box
@@ -129,34 +128,17 @@ func (s *Service) drop(name string) {
 	_ = s.st.Tx(func(tx *store.Tx) error { return s.box.Drop(tx, pendingName(name)) })
 }
 
-// token is the API token of a pool.
+// token is the API token a pool uses.
 func (s *Service) token(poolID int64) (string, error) {
-	var tok []byte
-	err := s.st.View(func(tx *store.Tx) error {
+	var pool model.Pool
+	if err := s.st.View(func(tx *store.Tx) error {
 		var err error
-		if tok, err = s.box.Get(tx, api.CircleCITokenName(poolID)); err == nil && len(tok) > 0 {
-			return nil // of an earlier version: a token of the pool's own
-		}
-		// The token of its account of CircleCI.
-		p, err := tx.Pool(poolID)
-		if err != nil {
-			return err
-		}
-		list, err := api.CircleAccounts(tx)
-		if err != nil {
-			return err
-		}
-		a, ok := api.CircleAccountFor(list, p.CircleCI.AccountID, p.CircleCI.Project)
-		if !ok {
-			return store.ErrNotFound
-		}
-		tok, err = s.box.Get(tx, api.CircleCIAccountTokenName(a.ID))
+		pool, err = tx.Pool(poolID)
 		return err
-	})
-	if err != nil || len(tok) == 0 {
-		return "", errors.New("CircleCI is not connected: enter an API token of CircleCI on the Pools page")
+	}); err != nil {
+		return "", err
 	}
-	return string(tok), nil
+	return provider.Token(s.st, s.box, pool.ConnectionID)
 }
 
 func (s *Service) base() string {
@@ -166,10 +148,10 @@ func (s *Service) base() string {
 	return strings.TrimRight(s.PublicURL(), "/")
 }
 
-// Start implements engine.Hosts: it triggers a pipeline of the pool's
+// Start implements provider.Hosts: it triggers a pipeline of the pool's
 // project for the runner. A pipeline left of an earlier start under the
 // same name is cancelled first, so it can be repeated.
-func (s *Service) Start(ctx context.Context, _ model.Worker, spec engine.RunnerSpec) error {
+func (s *Service) Start(ctx context.Context, _ model.Worker, spec provider.RunnerSpec) error {
 	var pool model.Pool
 	if err := s.st.View(func(tx *store.Tx) error {
 		var err error
@@ -178,22 +160,22 @@ func (s *Service) Start(ctx context.Context, _ model.Worker, spec engine.RunnerS
 	}); err != nil {
 		return fmt.Errorf("the pool of the runner is gone: %w", err)
 	}
-	c := pool.CircleCI
+	c := targetOf(pool)
 	switch {
 	case c.Project == "":
 		return errors.New("the pool has no CircleCI project; enter one on the Pools page")
 	case c.ProjectID == "" || c.OrgID == "":
-		return errors.New("CI-Plane does not know the ids of the CircleCI project yet; save the pool again on the Pools page")
+		return errors.New("CI-Plane does not know the ids of the CircleCI project yet; enter its API token again on the Pools page")
 	case spec.Machine == "":
 		return errors.New("the pool has no resource class for a job of this size; enter one on the Pools page")
 	}
-	token, err := s.token(pool.ID)
+	token, err := provider.Token(s.st, s.box, pool.ConnectionID)
 	if err != nil {
 		return err
 	}
 	base := s.base()
 	if !strings.HasPrefix(base, "https://") {
-		return passingErr{errors.New("the Cloudflare tunnel is not connected, so the pipeline on CircleCI could not reach CI-Plane; check it under Settings")}
+		return provider.Passing(errors.New("the Cloudflare tunnel is not connected, so the pipeline on CircleCI could not reach CI-Plane; check it under Settings"))
 	}
 	if old, ok := s.pending(spec.Name); ok && old.PipelineID != "" {
 		if err := s.stop(ctx, old, token, false); err != nil {
@@ -271,7 +253,7 @@ func (s *Service) stop(ctx context.Context, p pending, token string, wait bool) 
 	case statusOf(err) == http.StatusNotFound && wait && s.now().Sub(time.UnixMilli(p.At)) < recent:
 		// CircleCI does not know a pipeline for a moment after it was
 		// triggered: it cannot be cancelled yet.
-		return passingErr{errors.New("the pipeline of the runner does not show on CircleCI yet")}
+		return provider.Passing(errors.New("the pipeline of the runner does not show on CircleCI yet"))
 	case statusOf(err) == http.StatusNotFound:
 		return nil // the pipeline is gone
 	case err != nil:
@@ -287,12 +269,12 @@ func (s *Service) stop(ctx context.Context, p pending, token string, wait bool) 
 		}
 	}
 	if wait && len(wfs) == 0 && s.now().Sub(time.UnixMilli(p.At)) < recent {
-		return passingErr{errors.New("the pipeline of the runner shows no workflow on CircleCI yet")}
+		return provider.Passing(errors.New("the pipeline of the runner shows no workflow on CircleCI yet"))
 	}
 	return nil
 }
 
-// Remove implements engine.Hosts: the pipeline of the runner is cancelled if
+// Remove implements provider.Hosts: the pipeline of the runner is cancelled if
 // it still runs, and the runner is forgotten. A runner CI-Plane did not
 // start on CircleCI is none of its business here.
 func (s *Service) Remove(ctx context.Context, _ model.Worker, name string) error {
@@ -316,10 +298,10 @@ func (s *Service) Remove(ctx context.Context, _ model.Worker, name string) error
 	return nil
 }
 
-// List implements engine.Hosts: the pipelines of the runners CI-Plane
+// List implements provider.Hosts: the pipelines of the runners CI-Plane
 // started on CircleCI, as the runners they run. A pipeline whose workflow
 // succeeded is a runner that exited by itself.
-func (s *Service) List(ctx context.Context, _ model.Worker) ([]engine.Container, error) {
+func (s *Service) List(ctx context.Context, _ model.Worker) ([]provider.Container, error) {
 	var keys []string
 	if err := s.st.View(func(tx *store.Tx) error {
 		var err error
@@ -329,14 +311,14 @@ func (s *Service) List(ctx context.Context, _ model.Worker) ([]engine.Container,
 		return nil, err
 	}
 	tokens := map[int64]string{}
-	out := []engine.Container{}
+	out := []provider.Container{}
 	for _, k := range keys {
 		name := strings.TrimPrefix(k, "secret:"+pendingName(""))
 		p, ok := s.pending(name)
 		if !ok {
 			continue
 		}
-		c := engine.Container{Runner: name, Running: true}
+		c := provider.Container{Runner: name, Running: true}
 		young := s.now().Sub(time.UnixMilli(p.At)) < recent
 		s.mu.Lock()
 		starting := s.starting[name]
@@ -408,72 +390,29 @@ func (s *Service) state(ctx context.Context, token string, p pending, young bool
 	return false, exit
 }
 
-// Status implements engine.Hosts. CircleCI is there while CI-Plane can be
+// Status implements provider.Hosts. CircleCI is there while CI-Plane can be
 // reached from outside; whether a pipeline runs shows when it is tried.
-func (s *Service) Status(int64) engine.WorkerStatus {
+func (s *Service) Status(int64) provider.Status {
 	if !strings.HasPrefix(s.base(), "https://") {
-		return engine.WorkerStatus{Error: "the Cloudflare tunnel is not connected, so pipelines on CircleCI could not reach CI-Plane"}
+		return provider.Status{Error: "the Cloudflare tunnel is not connected, so pipelines on CircleCI could not reach CI-Plane"}
 	}
-	return engine.WorkerStatus{Connected: true, At: s.now().UnixMilli()}
+	return provider.Status{Connected: true, At: s.now().UnixMilli()}
 }
-
-// Config implements api.CircleCI.
-func (s *Service) Config() string { return ConfigYAML }
 
 // uuidRe is an id of CircleCI.
 var uuidRe = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
-// Lookup implements api.CircleCI: it reads the ids of a project with a
-// token, and its default branch.
-func (s *Service) Lookup(ctx context.Context, c model.CircleCIPool, token string) (model.CircleCIPool, error) {
-	path, err := projectPath(c.Project)
-	if err != nil {
-		return c, err
-	}
-	var me struct {
-		ID    string `json:"id"`
-		Login string `json:"login"`
-	}
-	if _, err := s.call(ctx, token, http.MethodGet, "/me", nil, &me); err != nil {
-		if st := statusOf(err); st == http.StatusUnauthorized || st == http.StatusForbidden || st == http.StatusNotFound {
-			return c, api.FieldError{Field: "circleToken", Message: "CircleCI does not accept this token. Create a personal API token under User Settings, Personal API Tokens on CircleCI, and enter it here"}
-		}
-		return c, fmt.Errorf("CircleCI could not be asked about the token: %w", err)
-	}
-	var pr project
-	if _, err := s.call(ctx, token, http.MethodGet, path, nil, &pr); err != nil {
-		if st := statusOf(err); st == http.StatusNotFound || st == http.StatusForbidden {
-			return c, api.FieldError{Field: "project", Message: fmt.Sprintf("CircleCI does not show the project %s to %s. Enter its slug as Project Settings, Overview on CircleCI shows it, like gh/acme/ci-plane-relay", c.Project, me.Login)}
-		}
-		return c, fmt.Errorf("CircleCI could not be asked about the project: %w", err)
-	}
-	if !uuidRe.MatchString(pr.ID) || !uuidRe.MatchString(pr.OrganizationID) {
-		return c, errors.New("CircleCI did not say the ids of the project and its organisation")
-	}
-	c.ProjectID, c.OrgID = strings.ToLower(pr.ID), strings.ToLower(pr.OrganizationID)
-	if strings.HasPrefix(c.Project, "circleci/") && c.DefinitionID == "" {
-		return c, api.FieldError{Field: "definitionId", Message: "A project connected through CircleCI's GitHub App starts pipelines by their definition: enter the id of the pipeline definition from Project Settings, Pipelines"}
-	}
-	if c.DefinitionID != "" && c.Branch == "" {
-		// A pipeline started by its definition names the branch of its
-		// config.
-		c.Branch = pr.VCS.DefaultBranch
-	}
-	return c, nil
-}
+// badToken is what to do about a token CircleCI does not accept.
+var badToken = provider.FieldError{Field: provider.FieldToken,
+	Message: "CircleCI does not accept this token. Create a personal API token under User Settings, Personal API Tokens on CircleCI, and enter it here"}
 
-// Me implements api.CircleCI: the person the token belongs to, and the
-// organisations on CircleCI they see.
-func (s *Service) Me(ctx context.Context, token string) (api.CircleAccount, error) {
-	var me struct {
-		Login string `json:"login"`
-	}
-	var out api.CircleAccount
-	if _, err := s.call(ctx, token, http.MethodGet, "/me", nil, &me); err != nil {
-		if st := statusOf(err); st == http.StatusUnauthorized || st == http.StatusForbidden || st == http.StatusNotFound {
-			return out, api.FieldError{Field: "circleToken", Message: "CircleCI does not accept this token. Create a personal API token under User Settings, Personal API Tokens on CircleCI, and enter it here"}
-		}
-		return out, fmt.Errorf("CircleCI could not be asked about the token: %w", err)
+// Connect implements provider.Connector: the person of CircleCI a token
+// belongs to, and the organisations there they see.
+func (s *Service) Connect(ctx context.Context, token string) (model.Connection, error) {
+	var out model.Connection
+	login, err := s.login(ctx, token)
+	if err != nil {
+		return out, err
 	}
 	var orgs []struct {
 		Slug string `json:"slug"`
@@ -481,39 +420,127 @@ func (s *Service) Me(ctx context.Context, token string) (api.CircleAccount, erro
 	if _, err := s.call(ctx, token, http.MethodGet, "/me/collaborations", nil, &orgs); err != nil {
 		return out, fmt.Errorf("CircleCI could not say which organisations the token sees: %w", err)
 	}
-	out.Login, out.Orgs = me.Login, []string{}
+	out.ExternalID, out.Name = login, login
 	for _, o := range orgs {
 		if o.Slug != "" {
-			out.Orgs = append(out.Orgs, o.Slug)
+			out.Scopes = append(out.Scopes, o.Slug)
 		}
 	}
 	return out, nil
 }
 
-// Setup implements api.CircleCI: it follows the repository on CircleCI,
-// which sets it up as a project the first time, and reads its ids. CircleCI
-// sets up only repositories of organisations connected through GitHub
-// OAuth this way; one connected through CircleCI's GitHub App needs a click
-// on CircleCI first.
-func (s *Service) Setup(ctx context.Context, repo, token string) (model.CircleCIPool, error) {
-	c := model.CircleCIPool{Project: "gh/" + repo}
-	path, err := projectPath(c.Project)
+// login is the person of CircleCI a token belongs to.
+func (s *Service) login(ctx context.Context, token string) (string, error) {
+	var me struct {
+		Login string `json:"login"`
+	}
+	if _, err := s.call(ctx, token, http.MethodGet, "/me", nil, &me); err != nil {
+		if st := statusOf(err); st == http.StatusUnauthorized || st == http.StatusForbidden || st == http.StatusNotFound {
+			return "", badToken
+		}
+		return "", fmt.Errorf("CircleCI could not be asked about the token: %w", err)
+	}
+	if me.Login == "" {
+		return "", errors.New("CircleCI did not say whose token this is")
+	}
+	return me.Login, nil
+}
+
+// target is where the runners of a pool start: a pipeline of a project on
+// CircleCI whose config is CI-Plane's.
+type target struct {
+	// Project is its slug as CircleCI's API names it, like
+	// gh/acme/ci-plane-relay, or circleci/<organization id>/<project id>
+	// for a project connected through CircleCI's GitHub App.
+	Project string
+	// DefinitionID is the pipeline definition that starts the runners;
+	// needed for projects whose slug starts with circleci/. Empty: the
+	// project's default pipeline.
+	DefinitionID string
+	Branch       string // with the config; empty: the default branch
+	// OrgID and ProjectID are CircleCI's ids of both: the OIDC tokens of
+	// the project's jobs name them.
+	OrgID, ProjectID string
+}
+
+func targetOf(p model.Pool) target {
+	c := p.Config
+	return target{Project: c[fieldProject], DefinitionID: c[fieldDefinition], Branch: c[fieldBranch], OrgID: c[noteOrg], ProjectID: c[noteProject]}
+}
+
+// config is the target as the pool keeps it.
+func (t target) config() map[string]string {
+	out := map[string]string{}
+	for k, v := range map[string]string{fieldProject: t.Project, fieldDefinition: t.DefinitionID, fieldBranch: t.Branch, noteOrg: t.OrgID, noteProject: t.ProjectID} {
+		if v != "" {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// Prepare implements provider.Preparer. The repository of a pool gets
+// CI-Plane's config and is set up as a project on CircleCI; a project the
+// person set up (without a repository here) is taken as it is. Either way
+// its ids are read.
+func (s *Service) Prepare(ctx context.Context, p model.Pool, token string) (model.Pool, error) {
+	t := targetOf(p)
+	t.DefinitionID = strings.ToLower(t.DefinitionID)
+	if p.Repo != "" {
+		// The config first: following the repository on CircleCI starts a
+		// pipeline of what is there.
+		if s.WriteFile == nil {
+			return p, errors.New("CI-Plane cannot write to repositories here")
+		}
+		if err := s.WriteFile(ctx, p.AccountID, p.Repo, configPath, ConfigYAML, "CI-Plane's config for CircleCI", ours); err != nil {
+			return p, provider.FieldError{Field: "repo", Message: err.Error()}
+		}
+		// A project connected through CircleCI's GitHub App has a slug of
+		// its own, and is not set up by following it.
+		if !strings.HasPrefix(t.Project, "circleci/") {
+			if err := s.follow(ctx, p.Repo, token); err != nil {
+				return p, err
+			}
+			t.Project = "gh/" + p.Repo
+		}
+	}
+	t, err := s.lookup(ctx, t, token)
 	if err != nil {
-		return c, err
+		return p, err
+	}
+	p.Config = t.config()
+	return p, nil
+}
+
+// ours reports whether a CircleCI config is one CI-Plane wrote, of this
+// version or an earlier one, which it may replace.
+func ours(old string) bool {
+	return strings.HasPrefix(strings.TrimSpace(old), "# CI-Plane relay for CircleCI")
+}
+
+// follow makes the person of the token follow a repository of GitHub
+// (owner/name) on CircleCI, which sets it up as a project the first time.
+// CircleCI sets up only repositories of organisations connected through
+// GitHub OAuth this way; one connected through CircleCI's GitHub App needs a
+// click on CircleCI first.
+func (s *Service) follow(ctx context.Context, repo, token string) error {
+	path, err := projectPath("gh/" + repo)
+	if err != nil {
+		return err
 	}
 	v1 := strings.TrimSuffix(strings.TrimRight(s.APIURL, "/"), "/v2") + "/v1.1"
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, v1+"/project/github/"+strings.TrimPrefix(path, "/project/gh/")+"/follow", nil)
 	if err != nil {
-		return c, err
+		return err
 	}
 	req.Header.Set("Circle-Token", token)
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "CI-Plane")
 	resp, err := s.HTTP.Do(req)
 	if err != nil {
-		return c, fmt.Errorf("CircleCI could not be reached: %w", err)
+		return fmt.Errorf("CircleCI could not be reached: %w", err)
 	}
 	var out struct {
 		Following bool   `json:"following"`
@@ -523,38 +550,74 @@ func (s *Service) Setup(ctx context.Context, repo, token string) (model.CircleCI
 	resp.Body.Close()
 	switch {
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
-		return c, api.FieldError{Field: "circleToken", Message: "CircleCI does not accept the token. Enter a new personal API token of CircleCI"}
+		return badToken
 	case resp.StatusCode >= 300 || !out.Following:
-		return c, api.FieldError{Field: "repo", Message: fmt.Sprintf("CircleCI did not set up %s as a project (status %d%s). Set it up on CircleCI under Projects, Set Up Project, then try again",
+		return provider.FieldError{Field: "repo", Message: fmt.Sprintf("CircleCI did not set up %s as a project (status %d%s). Set it up on CircleCI under Projects, Set Up Project, then try again",
 			repo, resp.StatusCode, strings.TrimRight(": "+out.Message, ": "))}
 	}
-	return s.Lookup(ctx, c, token)
+	return nil
 }
 
-// Check implements api.CircleCI: it says what keeps a pool from working.
-func (s *Service) Check(ctx context.Context, pool model.Pool) api.RelayCheck {
-	out := api.RelayCheck{Problems: []string{}}
+// lookup reads the ids of a project with a token, and its default branch.
+func (s *Service) lookup(ctx context.Context, t target, token string) (target, error) {
+	path, err := projectPath(t.Project)
+	if err != nil {
+		return t, provider.FieldError{Field: provider.ConfigField(fieldProject), Message: err.Error()}
+	}
+	who, err := s.login(ctx, token)
+	if err != nil {
+		return t, err
+	}
+	var pr project
+	if _, err := s.call(ctx, token, http.MethodGet, path, nil, &pr); err != nil {
+		if st := statusOf(err); st == http.StatusNotFound || st == http.StatusForbidden {
+			return t, provider.FieldError{Field: provider.ConfigField(fieldProject), Message: fmt.Sprintf("CircleCI does not show the project %s to %s. "+
+				"Enter its slug as Project Settings, Overview on CircleCI shows it, like gh/acme/ci-plane-relay", t.Project, who)}
+		}
+		return t, fmt.Errorf("CircleCI could not be asked about the project: %w", err)
+	}
+	if !uuidRe.MatchString(pr.ID) || !uuidRe.MatchString(pr.OrganizationID) {
+		return t, errors.New("CircleCI did not say the ids of the project and its organisation")
+	}
+	t.ProjectID, t.OrgID = strings.ToLower(pr.ID), strings.ToLower(pr.OrganizationID)
+	if strings.HasPrefix(t.Project, "circleci/") && t.DefinitionID == "" {
+		return t, provider.FieldError{Field: provider.ConfigField(fieldDefinition),
+			Message: "A project connected through CircleCI's GitHub App starts pipelines by their definition: enter the id of the pipeline definition from Project Settings, Pipelines"}
+	}
+	if t.DefinitionID != "" && t.Branch == "" {
+		// A pipeline started by its definition names the branch of its
+		// config.
+		t.Branch = pr.VCS.DefaultBranch
+	}
+	return t, nil
+}
+
+// Check implements provider.Provider: it says what keeps a pool from
+// working.
+func (s *Service) Check(ctx context.Context, pool model.Pool) provider.Check {
+	out := provider.Check{Problems: []string{}}
 	if !strings.HasPrefix(s.base(), "https://") {
 		out.Problems = append(out.Problems, "The Cloudflare tunnel is not set up or not connected, so pipelines on CircleCI could not reach CI-Plane. Check it under Settings.")
 	}
-	token, err := s.token(pool.ID)
+	token, err := provider.Token(s.st, s.box, pool.ConnectionID)
 	if err != nil {
-		out.Problems = append(out.Problems, "CircleCI is not connected. Enter a personal API token of CircleCI on the Pools page.")
+		out.Problems = append(out.Problems, upper(err.Error())+".")
 		return out
 	}
-	c, err := s.Lookup(ctx, pool.CircleCI, token)
+	have := targetOf(pool)
+	t, err := s.lookup(ctx, have, token)
 	switch {
 	case err != nil:
 		out.Problems = append(out.Problems, upper(err.Error())+".")
-	case c.ProjectID != pool.CircleCI.ProjectID || c.OrgID != pool.CircleCI.OrgID:
+	case t.ProjectID != have.ProjectID || t.OrgID != have.OrgID:
 		out.Problems = append(out.Problems, "The project on CircleCI is not the one the pool was saved with. Save the pool again.")
 	default:
-		names, err := s.envVars(ctx, token, pool.CircleCI.Project)
+		names, err := s.envVars(ctx, token, have.Project)
 		switch {
 		case err != nil:
 			out.Problems = append(out.Problems, "CircleCI could not be asked about the project's environment variables: "+err.Error()+".")
 		case len(names) > 0:
-			out.Problems = append(out.Problems, upper(envVarsProblem(pool.CircleCI.Project, names))+".")
+			out.Problems = append(out.Problems, upper(envVarsProblem(have.Project, names))+".")
 		}
 	}
 	return out
@@ -621,7 +684,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	_ = s.st.View(func(tx *store.Tx) error {
 		all, err := tx.Pools()
 		for _, p := range all {
-			if p.IsCircleCI() && p.CircleCI.ProjectID != "" && strings.EqualFold(p.CircleCI.ProjectID, un.ProjectID) {
+			if id := targetOf(p).ProjectID; p.Kind == Kind && id != "" && strings.EqualFold(id, un.ProjectID) {
 				pools = append(pools, p)
 			}
 		}
@@ -632,7 +695,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		fail(http.StatusForbidden, "CI-Plane hands out no runners to this project")
 		return
 	}
-	cl, err := s.oidc.verify(req.Context(), token, pools[0].CircleCI.OrgID, base)
+	cl, err := s.oidc.verify(req.Context(), token, targetOf(pools[0]).OrgID, base)
 	if err != nil {
 		var bad errToken
 		if errors.As(err, &bad) {
@@ -645,7 +708,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	pipelineID, job := cl.pipeline(), cl.JobID
 	switch {
-	case !strings.EqualFold(cl.ProjectID, pools[0].CircleCI.ProjectID):
+	case !strings.EqualFold(cl.ProjectID, targetOf(pools[0]).ProjectID):
 		fail(http.StatusForbidden, "CI-Plane hands out no runners to this project")
 		return
 	case pipelineID == "" || job == "":
@@ -675,17 +738,17 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	// Whoever may push to the project's repository could change the steps
 	// of the job, and with them what happens to the runner: only CI-Plane's
 	// config, as it is, gets one.
-	apiToken, err := s.token(pool.ID)
+	apiToken, err := provider.Token(s.st, s.box, pool.ConnectionID)
 	if err != nil {
 		fail(http.StatusServiceUnavailable, "the pool has no CircleCI token; enter one on the Pools page")
 		return
 	}
 	if msg, err := s.trusted(req.Context(), apiToken, pool, pipelineID); err != nil {
-		s.logf("circleci: pipeline %s of %s: %v", pipelineID, pool.CircleCI.Project, err)
+		s.logf("circleci: pipeline %s of %s: %v", pipelineID, targetOf(pool).Project, err)
 		fail(http.StatusServiceUnavailable, "CI-Plane cannot ask CircleCI about this pipeline right now; try again")
 		return
 	} else if msg != "" {
-		s.logf("circleci: refused pipeline %s of %s: %s", pipelineID, pool.CircleCI.Project, msg)
+		s.logf("circleci: refused pipeline %s of %s: %s", pipelineID, targetOf(pool).Project, msg)
 		fail(http.StatusForbidden, msg)
 		return
 	}
@@ -723,7 +786,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	s.logf("circleci: job %s of pipeline %s collected the runner %s", job, pipelineID, name)
 	script := ""
 	if s.Script != nil {
-		script = s.Script(engine.RunnerSpec{Name: name, Image: cur.Image, DindImage: cur.DindImage})
+		script = s.Script(provider.RunnerSpec{Name: name, Image: cur.Image, DindImage: cur.DindImage})
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
@@ -790,11 +853,11 @@ func (s *Service) trusted(ctx context.Context, token string, pool model.Pool, pi
 	if !sameConfig(cfg.Source) || strings.TrimSpace(cfg.SetupConfig) != "" || strings.TrimSpace(cfg.CompiledSetupConfig) != "" {
 		return "only CI-Plane's config may collect runners; replace .circleci/config.yml with the one CI-Plane shows, and switch off dynamic config", nil
 	}
-	names, err := s.envVars(ctx, token, pool.CircleCI.Project)
+	names, err := s.envVars(ctx, token, targetOf(pool).Project)
 	if err != nil {
 		return "", err
 	}
-	return envVarsProblem(pool.CircleCI.Project, names), nil
+	return envVarsProblem(targetOf(pool).Project, names), nil
 }
 
 // byPipeline finds the runner whose pipeline that is.
@@ -818,18 +881,17 @@ func (s *Service) byPipeline(id string) (string, pending, bool) {
 // pool's pipelines.
 const workflowName = "ci-plane-relay"
 
-var _ engine.Billing = (*Service)(nil)
-
-// PoolUsage implements engine.Billing: the credits CircleCI counts for the
+// Usage implements provider.Reader: the credits CircleCI counts for the
 // runs of CI-Plane's workflow in the pool's project in a month (UTC), from
 // its Insights. They show a run once it has ended.
-func (s *Service) PoolUsage(ctx context.Context, p model.Pool, year int, month time.Month) (model.PoolUsage, error) {
+func (s *Service) Usage(ctx context.Context, p model.Pool, year int, month time.Month) (model.PoolUsage, error) {
 	u := model.PoolUsage{Month: fmt.Sprintf("%04d-%02d", year, int(month))}
-	path, err := projectPath(p.CircleCI.Project)
+	project := targetOf(p).Project
+	path, err := projectPath(project)
 	if err != nil {
 		return u, err
 	}
-	token, err := s.token(p.ID)
+	token, err := provider.Token(s.st, s.box, p.ConnectionID)
 	if err != nil {
 		return u, err
 	}
@@ -853,7 +915,7 @@ func (s *Service) PoolUsage(ctx context.Context, p model.Pool, year int, month t
 			if statusOf(err) == http.StatusNotFound {
 				return u, nil // no run of the workflow yet
 			}
-			return u, fmt.Errorf("CircleCI did not say the credits of %s: %w", p.CircleCI.Project, err)
+			return u, fmt.Errorf("CircleCI did not say the credits of %s: %w", project, err)
 		}
 		for _, it := range out.Items {
 			t, err := time.Parse(time.RFC3339, it.CreatedAt)
@@ -868,5 +930,5 @@ func (s *Service) PoolUsage(ctx context.Context, p model.Pool, year int, month t
 		}
 		q.Set("page-token", out.Next)
 	}
-	return u, fmt.Errorf("the project %s has too many runs this month for CI-Plane to count", p.CircleCI.Project)
+	return u, fmt.Errorf("the project %s has too many runs this month for CI-Plane to count", project)
 }

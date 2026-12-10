@@ -12,9 +12,9 @@ later. Nothing here works today unless it says so.
 ## 🧩 Other CI services as pools
 
 [Pools](pools.md) start a runner of GitHub Actions through a workflow on a machine of GitHub Actions. A CI service
-that is not a provider of GitHub Actions runners needs an adapter of its own: another way to start the machine,
-and another way for the machine to prove who it is when it collects the runner, unless CI-Plane starts the runner on
-it itself. CircleCI and Depot have one.
+that is not a provider of GitHub Actions runners needs a [provider](providers.md) of its own: another way to start the
+machine, and another way for the machine to prove who it is when it collects the runner, unless CI-Plane starts the
+runner on it itself. CircleCI and Depot have one.
 
 ### CircleCI ✅
 
@@ -28,7 +28,7 @@ test run by hand (`internal/depot/live_test.go`) runs a GitHub Actions job in a 
 
 ### Travis CI 📝 (not recommended)
 
-The same adapter idea through API v3 (`POST /repo/{slug}/requests` with a custom config). Against it:
+The same idea through API v3 (`POST /repo/{slug}/requests` with a custom config). Against it:
 
 - No confirmed OIDC support: collecting the runner would need a stored secret in Travis instead of a token that
   proves which build asks.
@@ -37,7 +37,7 @@ The same adapter idea through API v3 (`POST /repo/{slug}/requests` with a custom
 
 ## 🏊 Other providers of GitHub Actions runners
 
-🧪 Providers whose machines run GitHub Actions jobs by a `runs-on` label should work today as **Another provider**:
+🧪 Providers whose machines run GitHub Actions jobs by a `runs-on` label should work through the relay workflow:
 Depot's runners of GitHub Actions (its sandboxes are [built in](pools.md#-depot)), Namespace, Ubicloud, WarpBuild,
 BuildJet. They are **untested**. What to check for each:
 
@@ -47,7 +47,8 @@ BuildJet. They are **untested**. What to check for each:
 - the machine has Docker, `curl` and `jq`, and may run privileged containers (the job's own Docker daemon);
 - the OIDC token of the run is GitHub's, as on GitHub-hosted machines.
 
-Once one is tried, it could get a preset with its default labels, as Blacksmith has.
+Once one is tried, it needs only a description with its default labels, as Blacksmith has
+([Providers](providers.md#-add-one)).
 
 | Provider | Status |
 |---|---|

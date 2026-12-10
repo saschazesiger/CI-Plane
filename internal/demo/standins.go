@@ -3,22 +3,17 @@ package demo
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/saschazesiger/CI-Plane/internal/api"
-	"github.com/saschazesiger/CI-Plane/internal/circleci"
 	"github.com/saschazesiger/CI-Plane/internal/engine"
-	"github.com/saschazesiger/CI-Plane/internal/github"
 	"github.com/saschazesiger/CI-Plane/internal/model"
-	"github.com/saschazesiger/CI-Plane/internal/sim"
 	"github.com/saschazesiger/CI-Plane/internal/store"
 )
 
@@ -343,100 +338,6 @@ var (
 	_ api.Workers = (*Workers)(nil)
 	_ api.GitHub  = (*GitHub)(nil)
 )
-
-// Relay stands in for what runs the runners of the pools: the simulated
-// world runs them, so there is nothing to check.
-type Relay struct{}
-
-func (*Relay) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
-	http.Error(w, "not in demo mode", http.StatusNotFound)
-}
-
-// Check implements api.Relay.
-func (*Relay) Check(context.Context, int64, string) api.RelayCheck {
-	return api.RelayCheck{Problems: []string{}}
-}
-
-// Workflow implements api.Relay.
-func (*Relay) Workflow() string { return github.RelayWorkflowYAML }
-
-// WriteFile implements api.Relay: the demo has no repositories to write to.
-func (*Relay) WriteFile(context.Context, int64, string, string, string, string, func(string) bool) error {
-	return nil
-}
-
-// CircleCI stands in for CircleCI: the simulated world runs the runners of
-// pools on CircleCI too, and every project and token is taken as it is.
-type CircleCI struct{}
-
-func (*CircleCI) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
-	http.Error(w, "not in demo mode", http.StatusNotFound)
-}
-
-// Check implements api.CircleCI.
-func (*CircleCI) Check(context.Context, model.Pool) api.RelayCheck {
-	return api.RelayCheck{Problems: []string{}}
-}
-
-// Lookup implements api.CircleCI: made-up ids, the same for the same project.
-func (*CircleCI) Lookup(_ context.Context, c model.CircleCIPool, _ string) (model.CircleCIPool, error) {
-	sum := sha256.Sum256([]byte(c.Project))
-	id := func(b []byte) string {
-		h := hex.EncodeToString(b)
-		return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32]
-	}
-	c.OrgID, c.ProjectID = id(sum[:16]), id(sum[16:])
-	return c, nil
-}
-
-// Config implements api.CircleCI.
-func (*CircleCI) Config() string { return circleci.ConfigYAML }
-
-// Me implements api.CircleCI: every token is the visitor's.
-func (*CircleCI) Me(context.Context, string) (api.CircleAccount, error) {
-	return api.CircleAccount{Login: "mia-dev", Orgs: []string{"gh/mia-dev"}}, nil
-}
-
-// Setup implements api.CircleCI: every repository is a project at once.
-func (c *CircleCI) Setup(ctx context.Context, repo, token string) (model.CircleCIPool, error) {
-	return c.Lookup(ctx, model.CircleCIPool{Project: "gh/" + repo}, token)
-}
-
-// Depot stands in for Depot: the simulated world runs the runners of pools
-// on Depot too, and every token is that of the visitor's organisation.
-type Depot struct{}
-
-// Check implements api.Depot.
-func (*Depot) Check(context.Context, model.Pool) api.RelayCheck {
-	return api.RelayCheck{Problems: []string{}}
-}
-
-// Org implements api.Depot.
-func (*Depot) Org(context.Context, string) (api.DepotAccount, error) {
-	return api.DepotAccount{OrgID: "demo", Name: "Mia Dev"}, nil
-}
-
-// depotBilling is what Depot counts in the simulated world: some minutes of
-// the visitor's other sandboxes, and the plan of the pool.
-type depotBilling struct{ *sim.World }
-
-func (b depotBilling) PoolUsage(ctx context.Context, p model.Pool, year int, month time.Month) (model.PoolUsage, error) {
-	u, err := b.World.PoolUsage(ctx, p, year, month)
-	u.Plan, u.IncludedMin, u.IncludedUsedMin = p.Depot.Plan, model.DepotIncluded(p.Depot.Plan), 684
-	u.PeriodEnd = time.Date(year, month+1, 1, 0, 0, 0, 0, time.UTC).UnixMilli()
-	return u, err
-}
-
-// poolHosts runs the runners of pools in the simulated world. A pool the
-// visitor adds is there at once: nothing has to be reached.
-type poolHosts struct{ *sim.World }
-
-func (h poolHosts) Status(id int64) engine.WorkerStatus {
-	if !h.World.Status(id).Connected {
-		h.World.Connect(id)
-	}
-	return h.World.Status(id)
-}
 
 // inUse is a refusal to remove an account that a pool still uses.
 type inUse struct{ error }

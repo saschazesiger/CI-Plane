@@ -1,0 +1,110 @@
+package provider
+
+import (
+	"context"
+	"errors"
+
+	"github.com/saschazesiger/CI-Plane/internal/model"
+)
+
+// Hosts runs runners: the workers do, and every provider.
+type Hosts interface {
+	// Start starts a runner. It first removes anything left under the same
+	// name, so it can be repeated.
+	Start(ctx context.Context, w model.Worker, spec RunnerSpec) error
+	// Remove removes everything of a runner. nil if nothing is left.
+	Remove(ctx context.Context, w model.Worker, runner string) error
+	// List lists the runners, running or ended, including ones the engine
+	// does not know. A provider lists only those it started, and says of
+	// those it cannot ask about that they run: nothing is lost because a
+	// provider does not answer.
+	List(ctx context.Context, w model.Worker) ([]Container, error)
+	// Status returns the live view of a worker or a pool; it never blocks.
+	Status(workerID int64) Status
+}
+
+// ErrPassing marks a failed start that says nothing about where it was
+// tried: a rate limit, a network error, an error of GitHub's own. It is not
+// counted against the host.
+var ErrPassing = errors.New("a passing failure")
+
+// Passing marks err as ErrPassing; nil stays nil.
+func Passing(err error) error {
+	if err == nil {
+		return nil
+	}
+	return passing{err}
+}
+
+type passing struct{ error }
+
+func (p passing) Unwrap() error        { return p.error }
+func (p passing) Is(target error) bool { return target == ErrPassing }
+
+// RunnerSpec is what a worker needs to start a runner.
+type RunnerSpec struct {
+	Name      string // also the prefix of every Docker object of the runner
+	JITConfig string
+	Image     string
+	DindImage string
+	// MemMB is the memory of the size: the minimum of the job where the
+	// worker holds each job in a slice of its own, and the limit of each
+	// container where it cannot. 0 = none.
+	MemMB int
+	// MemMaxMB is the most the job may use in its slice, all its containers
+	// together, and SliceMemMB what all runners of the worker together may
+	// use. 0 = no limit.
+	MemMaxMB   int
+	SliceMemMB int
+	// CPUPriority is one of model.CPUPriorities; empty means normal. CPU is
+	// never limited: a job may use every CPU nobody else wants, and the
+	// priority decides who gets it when the CPUs are contended.
+	CPUPriority string
+	// On a pool: its id, and the machine the runner runs on.
+	Pool    int64
+	Machine string
+}
+
+// Container is the runner container of one runner on a worker.
+type Container struct {
+	Runner   string // runner name
+	Running  bool
+	ExitCode int
+	// Why is what a runner on a pool said last before it failed, where
+	// CI-Plane can read it and the person could not look it up.
+	Why string
+	// OOMKilled says that the kernel stopped a process of the runner for
+	// lack of memory. Where the job had a slice of its own, its counters
+	// tell why: OverLimit, a limit inside the job was reached (its own, or
+	// one it set on a container it started); MemoryFull, none was, so the
+	// runners of the worker together, or the server itself, were out of
+	// memory. Without the slice neither is known.
+	OOMKilled  bool
+	OverLimit  bool
+	MemoryFull bool
+}
+
+// Status is the live view of a worker or a pool.
+type Status struct {
+	Connected  bool
+	Error      string  // why it is not connected
+	At         int64   // time of the values below; 0 = none yet
+	Load1      float64 // load average over one minute
+	CPUPct     float64 // CPU in use, 0..100, over the last few seconds
+	CPUAvgPct  float64 // the same, smoothed over about a minute; 0 = not measured
+	MemAvailMB int
+	MemTotalMB int
+	CPUs       int // how many CPUs the server has; 0 = not reported
+	DiskFreeMB int
+	DiskMB     int
+}
+
+// BusyCPUs is how many of n CPUs are in use by anything on the server: the
+// higher of the current and the smoothed value, so that neither a short
+// pause of a busy server nor load that has only just begun is missed.
+func (st Status) BusyCPUs(n int) float64 {
+	if st.At == 0 {
+		return 0
+	}
+	return float64(n) * min(max(st.CPUPct, st.CPUAvgPct, 0), 100) / 100
+}

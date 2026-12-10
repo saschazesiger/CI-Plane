@@ -23,8 +23,8 @@ import (
 	"time"
 
 	"github.com/saschazesiger/CI-Plane/internal/api"
-	"github.com/saschazesiger/CI-Plane/internal/engine"
 	"github.com/saschazesiger/CI-Plane/internal/model"
+	"github.com/saschazesiger/CI-Plane/internal/provider"
 	"github.com/saschazesiger/CI-Plane/internal/store"
 )
 
@@ -264,6 +264,18 @@ type relayEnv struct {
 	url   string
 }
 
+// pool adds a pool in acme/relay that the app of an account starts, and
+// returns its id.
+func (re *relayEnv) pool(kind string, account int64) int64 {
+	var p model.Pool
+	must(re.t, re.st.Tx(func(tx *store.Tx) error {
+		var err error
+		p, err = tx.AddPool(model.Pool{Name: fmt.Sprint("Pool ", time.Now().UnixNano()), Kind: kind, AccountID: account, Repo: "acme/relay", Enabled: true, Max: 5, Standard: "ubuntu-latest"})
+		return err
+	}))
+	return p.ID
+}
+
 func newRelayEnv(t *testing.T, private bool) *relayEnv {
 	e := newEnv(t)
 	e.addRunnerApp(1, "acme", "ci-plane-acme", 77, model.Repo{ID: 555, FullName: "acme/relay", Private: private})
@@ -319,7 +331,7 @@ func TestRelayWriteFile(t *testing.T) {
 func TestRelayStartCollectAndEnd(t *testing.T) {
 	re := newRelayEnv(t, true)
 	name := "ci-plane-abc123-github-hosted-01"
-	spec := engine.RunnerSpec{Repo: "acme/relay", Machine: "ubuntu-latest", Name: name, JITConfig: "SECRETJIT-1", Image: "runner:img", DindImage: "dind:img"}
+	spec := provider.RunnerSpec{Pool: re.pool(KindCustom, 0), Machine: "ubuntu-latest", Name: name, JITConfig: "SECRETJIT-1", Image: "runner:img", DindImage: "dind:img"}
 	if err := re.relay.Start(ctx, model.Worker{ID: -1}, spec); err != nil {
 		t.Fatal(err)
 	}
@@ -350,7 +362,7 @@ func TestRelayStartCollectAndEnd(t *testing.T) {
 
 	// The run collects its runner, once.
 	// The run collects its runner and the script that starts its containers.
-	re.relay.Script = func(spec engine.RunnerSpec) string {
+	re.relay.Script = func(spec provider.RunnerSpec) string {
 		return "start " + spec.Name + " " + spec.Image + " " + spec.DindImage + " " + spec.JITConfig
 	}
 	code, out := re.collect(re.fake.token(nil))
@@ -398,7 +410,7 @@ func TestRelayStartCollectAndEnd(t *testing.T) {
 func TestRelayRemoveCancelsTheRunAndForgetsTheRunner(t *testing.T) {
 	re := newRelayEnv(t, true)
 	name := "ci-plane-abc123-github-hosted-02"
-	if err := re.relay.Start(ctx, model.Worker{}, engine.RunnerSpec{Repo: "acme/relay", Machine: "ubuntu-latest", Name: name, JITConfig: "SECRETJIT-2"}); err != nil {
+	if err := re.relay.Start(ctx, model.Worker{}, provider.RunnerSpec{Pool: re.pool(KindCustom, 0), Machine: "ubuntu-latest", Name: name, JITConfig: "SECRETJIT-2"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := re.relay.Remove(ctx, model.Worker{}, name); err != nil {
@@ -416,7 +428,7 @@ func TestRelayRemoveCancelsTheRunAndForgetsTheRunner(t *testing.T) {
 	}
 	// A runner whose run is cancelled while it waits shows as ended, not normally.
 	other := "ci-plane-abc123-github-hosted-02b"
-	if err := re.relay.Start(ctx, model.Worker{}, engine.RunnerSpec{Repo: "acme/relay", Machine: "ubuntu-latest", Name: other, JITConfig: "x"}); err != nil {
+	if err := re.relay.Start(ctx, model.Worker{}, provider.RunnerSpec{Pool: re.pool(KindCustom, 0), Machine: "ubuntu-latest", Name: other, JITConfig: "x"}); err != nil {
 		t.Fatal(err)
 	}
 	re.fake.mu.Lock()
@@ -439,7 +451,7 @@ func TestRelayStartAgainStopsTheEarlierRun(t *testing.T) {
 	re := newRelayEnv(t, true)
 	name := "ci-plane-abc123-github-hosted-03"
 	for i := 0; i < 2; i++ {
-		if err := re.relay.Start(ctx, model.Worker{}, engine.RunnerSpec{Repo: "acme/relay", Machine: "ubuntu-latest", Name: name, JITConfig: fmt.Sprint("SECRETJIT-", i)}); err != nil {
+		if err := re.relay.Start(ctx, model.Worker{}, provider.RunnerSpec{Pool: re.pool(KindCustom, 0), Machine: "ubuntu-latest", Name: name, JITConfig: fmt.Sprint("SECRETJIT-", i)}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -459,7 +471,7 @@ func TestRelayStartAgainStopsTheEarlierRun(t *testing.T) {
 func TestRelayRefusesTokensThatAreNotTheRelayRun(t *testing.T) {
 	re := newRelayEnv(t, true)
 	name := "ci-plane-abc123-github-hosted-04"
-	if err := re.relay.Start(ctx, model.Worker{}, engine.RunnerSpec{Repo: "acme/relay", Machine: "ubuntu-latest", GitHubHosted: true, Name: name, JITConfig: "SECRETJIT-4"}); err != nil {
+	if err := re.relay.Start(ctx, model.Worker{}, provider.RunnerSpec{Pool: re.pool(KindGitHub, 0), Machine: "ubuntu-latest", Name: name, JITConfig: "SECRETJIT-4"}); err != nil {
 		t.Fatal(err)
 	}
 	other, _ := rsa.GenerateKey(rand.Reader, 2048)
@@ -532,7 +544,7 @@ func TestRelayRefusesTokensThatAreNotTheRelayRun(t *testing.T) {
 
 func TestRelayErrorsSayWhatToDo(t *testing.T) {
 	re := newRelayEnv(t, true)
-	spec := engine.RunnerSpec{Repo: "acme/relay", Machine: "ubuntu-latest", Name: "ci-plane-abc123-github-hosted-05", JITConfig: "SECRETJIT-5"}
+	spec := provider.RunnerSpec{Pool: re.pool(KindCustom, 0), Machine: "ubuntu-latest", Name: "ci-plane-abc123-github-hosted-05", JITConfig: "SECRETJIT-5"}
 
 	re.url = ""
 	if err := re.relay.Start(ctx, model.Worker{}, spec); err == nil || !strings.Contains(err.Error(), "Cloudflare") {
@@ -547,7 +559,7 @@ func TestRelayErrorsSayWhatToDo(t *testing.T) {
 	if err := re.relay.Start(ctx, model.Worker{}, spec); err == nil || !strings.Contains(err.Error(), "ci-plane-relay.yml") {
 		t.Errorf("no workflow: %v", err)
 	}
-	if c := re.relay.Check(ctx, 0, "acme/relay"); len(c.Problems) != 1 || !strings.Contains(c.Problems[0], "not in acme/relay") ||
+	if c := re.relay.Check(ctx, model.Pool{Repo: "acme/relay"}); len(c.Problems) != 1 || !strings.Contains(c.Problems[0], "not in acme/relay") ||
 		!strings.Contains(c.AddURL, "/acme/relay/new/main?filename=.github%2Fworkflows%2Fci-plane-relay.yml&value=name%3A+CI-Plane+relay") ||
 		len(c.AddURL) > 7500 {
 		t.Errorf("check without workflow: %d %+v", len(c.AddURL), c)
@@ -558,7 +570,7 @@ func TestRelayErrorsSayWhatToDo(t *testing.T) {
 	// at a start, which is then tried again without counting against the
 	// pool, and at a check.
 	re.fake.noWorkflow, re.fake.canWrite = true, true
-	if err := re.relay.Start(ctx, model.Worker{}, spec); !errors.Is(err, engine.ErrPassing) || !strings.Contains(err.Error(), "added the relay workflow") {
+	if err := re.relay.Start(ctx, model.Worker{}, spec); !errors.Is(err, provider.ErrPassing) || !strings.Contains(err.Error(), "added the relay workflow") {
 		t.Errorf("start that adds the workflow: %v", err)
 	}
 	if n := len(re.fake.written); n != 1 {
@@ -573,7 +585,7 @@ func TestRelayErrorsSayWhatToDo(t *testing.T) {
 		t.Errorf("start after the workflow was added: %v", err)
 	}
 	re.fake.noWorkflow = true
-	if c := re.relay.Check(ctx, 0, "acme/relay"); len(c.Problems) != 0 || len(re.fake.written) != 2 {
+	if c := re.relay.Check(ctx, model.Pool{Repo: "acme/relay"}); len(c.Problems) != 0 || len(re.fake.written) != 2 {
 		t.Errorf("check that adds the workflow: %+v, %d writes", c, len(re.fake.written))
 	}
 	re.fake.noWorkflow, re.fake.canWrite = false, false
@@ -594,25 +606,26 @@ func TestRelayErrorsSayWhatToDo(t *testing.T) {
 		!strings.Contains(err.Error(), "github.com/organizations/acme/settings/apps/ci-plane-acme/permissions") {
 		t.Errorf("app without Actions write: %v", err)
 	}
-	if p := re.relay.Check(ctx, 0, "acme/relay").Problems; len(p) != 1 || !strings.Contains(p[0], "may not start workflows") {
+	if p := re.relay.Check(ctx, model.Pool{Repo: "acme/relay"}).Problems; len(p) != 1 || !strings.Contains(p[0], "may not start workflows") {
 		t.Errorf("check of an app without Actions write: %v", p)
 	}
 	re.fake.readOnly = false
 
 	re.fake.disabled = true
-	if p := re.relay.Check(ctx, 0, "acme/relay").Problems; len(p) != 1 || !strings.Contains(p[0], "disabled") {
+	if p := re.relay.Check(ctx, model.Pool{Repo: "acme/relay"}).Problems; len(p) != 1 || !strings.Contains(p[0], "disabled") {
 		t.Errorf("check of a disabled workflow: %v", p)
 	}
 	re.fake.disabled = false
-	if p := re.relay.Check(ctx, 0, "acme/relay").Problems; len(p) != 0 {
+	if p := re.relay.Check(ctx, model.Pool{Repo: "acme/relay"}).Problems; len(p) != 0 {
 		t.Errorf("check when ready: %v", p)
 	}
 
 	public := newRelayEnv(t, false)
+	spec.Pool = public.pool(KindCustom, 0)
 	if err := public.relay.Start(ctx, model.Worker{}, spec); err == nil || !strings.Contains(err.Error(), "public") {
 		t.Errorf("public repository: %v", err)
 	}
-	if p := re.relay.Check(ctx, 0, "acme/unknown").Problems; len(p) != 1 || !strings.Contains(p[0], "install its app on acme/unknown") {
+	if p := re.relay.Check(ctx, model.Pool{Repo: "acme/unknown"}).Problems; len(p) != 1 || !strings.Contains(p[0], "install its app on acme/unknown") {
 		t.Errorf("check of an unknown repository: %v", p)
 	}
 	noMachine := spec
@@ -625,7 +638,7 @@ func TestRelayErrorsSayWhatToDo(t *testing.T) {
 func TestRelayListsAJustDispatchedRunUntilGitHubShowsIt(t *testing.T) {
 	re := newRelayEnv(t, true)
 	name := "ci-plane-abc123-github-hosted-06"
-	if err := re.relay.Start(ctx, model.Worker{}, engine.RunnerSpec{Repo: "acme/relay", Machine: "ubuntu-latest", Name: name, JITConfig: "x"}); err != nil {
+	if err := re.relay.Start(ctx, model.Worker{}, provider.RunnerSpec{Pool: re.pool(KindCustom, 0), Machine: "ubuntu-latest", Name: name, JITConfig: "x"}); err != nil {
 		t.Fatal(err)
 	}
 	// GitHub has not listed the run yet.
@@ -647,7 +660,7 @@ func TestRelayListsAJustDispatchedRunUntilGitHubShowsIt(t *testing.T) {
 func TestRelayListKeepsOtherRepositoriesWhenOneCannotBeAsked(t *testing.T) {
 	re := newRelayEnv(t, true)
 	name := "ci-plane-abc123-github-hosted-07"
-	if err := re.relay.Start(ctx, model.Worker{}, engine.RunnerSpec{Repo: "acme/relay", Machine: "ubuntu-latest", Name: name, JITConfig: "x"}); err != nil {
+	if err := re.relay.Start(ctx, model.Worker{}, provider.RunnerSpec{Pool: re.pool(KindCustom, 0), Machine: "ubuntu-latest", Name: name, JITConfig: "x"}); err != nil {
 		t.Fatal(err)
 	}
 	// A runner of a repository CI-Plane no longer sees.
@@ -683,7 +696,7 @@ func TestRelayOnlyThroughRunnerAccounts(t *testing.T) {
 	}))
 	for i, acc := range []int64{3, 0} {
 		name := fmt.Sprintf("ci-plane-abc123-github-hosted-3%d", i)
-		if err := re.relay.Start(ctx, model.Worker{}, engine.RunnerSpec{Repo: "acme/relay", Machine: "ubuntu-latest", Name: name, JITConfig: "J", RelayAccount: acc}); err != nil {
+		if err := re.relay.Start(ctx, model.Worker{}, provider.RunnerSpec{Pool: re.pool(KindCustom, acc), Machine: "ubuntu-latest", Name: name, JITConfig: "J"}); err != nil {
 			t.Fatal(err)
 		}
 		if got := re.fake.dispatchedBy(i); got != "77" {
@@ -693,8 +706,8 @@ func TestRelayOnlyThroughRunnerAccounts(t *testing.T) {
 	// Without an account for runners that sees the repository, nothing
 	// starts, and the error says what to do.
 	must(t, re.st.Tx(func(tx *store.Tx) error { return tx.SetRunnerRepos(1, nil) }))
-	err := re.relay.Start(ctx, model.Worker{}, engine.RunnerSpec{Repo: "acme/relay", Machine: "ubuntu-latest", Name: "ci-plane-abc123-github-hosted-39", JITConfig: "J", RelayAccount: 3})
-	if err == nil || !strings.Contains(err.Error(), "connect acme under Pools, Accounts for runners") {
+	err := re.relay.Start(ctx, model.Worker{}, provider.RunnerSpec{Pool: re.pool(KindCustom, 3), Machine: "ubuntu-latest", Name: "ci-plane-abc123-github-hosted-39", JITConfig: "J"})
+	if err == nil || !strings.Contains(err.Error(), "connect acme under Pools, Connections") {
 		t.Fatalf("without an account for runners: %v", err)
 	}
 }
@@ -712,11 +725,11 @@ func TestPoolsMoveToAccountsForRunners(t *testing.T) {
 			return err
 		}
 		var err error
-		if pool, err = tx.AddPool(model.Pool{Name: "GitHub", Kind: model.PoolGitHub, AccountID: 3, Repo: "acme/relay", Tier: 2, Enabled: true, Max: 5,
+		if pool, err = tx.AddPool(model.Pool{Name: "GitHub", Kind: KindGitHub, AccountID: 3, Repo: "acme/relay", Tier: 2, Enabled: true, Max: 5,
 			Standard: "ubuntu-latest", Fails: 3, PausedUntil: 1 << 50, PauseReason: "x", Usage: model.PoolUsage{At: 5, Error: "Not Found"}}); err != nil {
 			return err
 		}
-		other, err = tx.AddPool(model.Pool{Name: "Elsewhere", Kind: model.PoolGitHub, AccountID: 3, Repo: "acme/other", Tier: 2, Enabled: true, Max: 5, Standard: "ubuntu-latest"})
+		other, err = tx.AddPool(model.Pool{Name: "Elsewhere", Kind: KindGitHub, AccountID: 3, Repo: "acme/other", Tier: 2, Enabled: true, Max: 5, Standard: "ubuntu-latest"})
 		return err
 	}))
 	must(t, re.s.adoptPools())

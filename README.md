@@ -170,7 +170,8 @@ see [SECURITY.md](SECURITY.md).
 | 🧭 [How it works](docs/how-it-works.md) | Architecture, the life of a job, scheduling, what runs on a worker |
 | 🖥️ [Workers](docs/workers.md) | Requirements, the setup command, tiers and pools, drain, clean up, removal |
 | 🐙 [GitHub](docs/github.md) | The app and its permissions, labels and sizes, `ubuntu-latest` differences, your own runner image |
-| 🏊 [Pools](docs/pools.md) | Runners of GitHub, Blacksmith or another provider: setup, tiers, budget, pauses, costs |
+| 🏊 [Pools](docs/pools.md) | Runners on GitHub, CircleCI or Depot: setup, connections, tiers, budget, pauses, costs |
+| 🔌 [Providers](docs/providers.md) | For developers: the module of a provider of pools, and how to add one |
 | ☁️ [Cloudflare](docs/cloudflare.md) | The token, what is created, Access, repair and removal |
 | 🛟 [Reliability](docs/reliability.md) | Every failure and what CI-Plane does about it |
 | 🔒 [Security](docs/security.md) | Trust model, the two listeners, secrets, privileged containers |
