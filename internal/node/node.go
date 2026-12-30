@@ -213,6 +213,7 @@ func (m *Manager) reload() {
 			delete(m.conns, id)
 			delete(m.jan, id)
 			go m.forgetImages(id)
+			go m.forgetPast(id)
 		}
 	}
 }
@@ -233,6 +234,7 @@ func (m *Manager) connect(w model.Worker) *conn {
 // keep holds the connection open and reconnects with backoff.
 func (m *Manager) keep(ctx context.Context, c *conn) {
 	defer close(c.done)
+	c.used.past = m.loadPast(c.worker().ID)
 	fails := 0
 	for ctx.Err() == nil {
 		w := c.worker()
@@ -382,11 +384,12 @@ func parseStats(line string) (engine.WorkerStatus, bool) {
 
 // usage is what the slices of the jobs of a worker had used at one moment.
 type usage struct {
-	at   float64            // seconds, on the clock of the worker
-	usec map[string]float64 // CPU time so far, by runner
-	uses map[string]provider.Use
-	sums map[string]sum
-	past []provider.Use // the runners that ended, oldest first
+	at    float64            // seconds, on the clock of the worker
+	usec  map[string]float64 // CPU time so far, by runner
+	uses  map[string]provider.Use
+	sums  map[string]sum
+	past  []provider.Use // the runners that ended, oldest first
+	added bool           // the last line added to past
 }
 
 // sum adds up the time a runner was measured and the CPU time it used in it.
@@ -449,8 +452,32 @@ func (u usage) next(line string) usage {
 		keep := out.past[max(len(out.past)-pastRunners+1, 0):]
 		out.past = append(append(make([]provider.Use, 0, len(keep)+1), keep...),
 			provider.Use{CPUsAvg: s.cpu / s.sec, MemPeakMB: u.uses[name].MemPeakMB})
+		out.added = true
 	}
 	return out
+}
+
+// What the past runners of a worker used is kept over a restart: it takes
+// ten ended runners to learn it anew, which is long on a small worker.
+func pastKey(workerID int64) string { return "node:past:" + strconv.FormatInt(workerID, 10) }
+
+func (m *Manager) loadPast(workerID int64) []provider.Use {
+	var past []provider.Use
+	err := m.st.View(func(tx *store.Tx) error { return tx.GetJSON(pastKey(workerID), &past) })
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		m.logf("node: what past runners used: %v", err)
+	}
+	return past
+}
+
+func (m *Manager) savePast(workerID int64, past []provider.Use) {
+	if err := m.st.Tx(func(tx *store.Tx) error { return tx.SetJSON(pastKey(workerID), past) }); err != nil {
+		m.logf("node: what past runners used: %v", err)
+	}
+}
+
+func (m *Manager) forgetPast(workerID int64) {
+	_ = m.st.Tx(func(tx *store.Tx) error { return tx.Delete(pastKey(workerID)) })
 }
 
 // cpuWindow is the time over which the CPU value is smoothed. One sample
@@ -495,6 +522,9 @@ func (m *Manager) stream(ctx context.Context, c *conn, t transport) bool {
 			if st, ok := parseStats(l); ok {
 				got = true
 				c.used = c.used.next(l)
+				if c.used.added {
+					m.savePast(c.worker().ID, c.used.past)
+				}
 				st.Uses, st.Past = c.used.uses, c.used.past
 				c.mu.Lock()
 				st.CPUAvgPct = smooth(c.status, st)

@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -212,5 +213,49 @@ func TestUsageOfEachRunner(t *testing.T) {
 	// A server without slices does not know, which is not the same as nothing.
 	if u = u.next(line("")); u.uses != nil {
 		t.Fatalf("without slices: %+v", u.uses)
+	}
+}
+
+// lines is a worker that sends the given live values and nothing else.
+type lines []string
+
+func (l lines) run(ctx context.Context, _ string, _ io.Reader, out, _ io.Writer) error {
+	for _, s := range l {
+		if _, err := io.WriteString(out, s+"\n"); err != nil {
+			return err
+		}
+	}
+	<-ctx.Done()
+	return ctx.Err()
+}
+func (lines) lost() <-chan struct{} { return nil }
+func (lines) close() error          { return nil }
+
+func TestPastRunnersOutliveARestart(t *testing.T) {
+	m := newTestManager(t)
+	w := addWorker(t, m, model.Worker{Name: "a", Host: "h", Port: 22, User: "u", CPUs: 8, MemMB: 16000})
+	run := func(m *Manager, l lines) engine.WorkerStatus {
+		m.dial = func(context.Context, model.Worker) (transport, error) { return l, nil }
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { m.Run(ctx); close(done) }()
+		defer func() { cancel(); <-done }()
+		for i := 0; i < 200; i++ {
+			if st := m.Status(w.ID); st.At != 0 && len(st.Past) > 0 {
+				return st
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		return m.Status(w.ID)
+	}
+	const head = "stats 0.52 12.5 2048 8192 30000 100000 8 uses "
+	run(m, lines{head + "100.00 a1:0:300", head + "140.00 a1:80000000:700", head + "145.00"})
+	again, err := New(m.st, m.box, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := run(again, lines{head + "200.00"})
+	if len(st.Past) != 1 || st.Past[0].CPUsAvg != 2 || st.Past[0].MemPeakMB != 700 {
+		t.Fatalf("after a restart: %+v", st.Past)
 	}
 }
