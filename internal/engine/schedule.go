@@ -11,17 +11,20 @@ import (
 )
 
 // Capacity is what a worker can give to runners and what is taken. CPU is
-// measured, memory is both: the memory of a size is a minimum that stays
-// set aside for its runner, which may use more while the others leave it
-// room. A job that gets too little CPU is only slower, a job that gets too
+// measured, memory is both: the memory of a size is set aside for a new
+// runner, and later what its job turned out to need. A job that gets too little CPU is only slower, a job that gets too
 // little memory is killed.
 type Capacity struct {
-	CPUs      float64 `json:"cpus"`      // the worker's CPUs minus the reserve
-	MemMB     int     `json:"memMb"`     // the worker's memory minus the reserve
-	BusyCPUs  float64 `json:"busyCpus"`  // in use right now by anything on the server
-	HeldCPUs  float64 `json:"heldCpus"`  // held for runners whose load does not show yet
-	UsedCPUs  float64 `json:"usedCpus"`  // BusyCPUs + HeldCPUs
-	UsedMemMB int     `json:"usedMemMb"` // set aside by runners: the memory of their sizes
+	CPUs     float64 `json:"cpus"`     // the worker's CPUs minus the reserve
+	MemMB    int     `json:"memMb"`    // the worker's memory minus the reserve
+	BusyCPUs float64 `json:"busyCpus"` // in use right now by anything on the server
+	HeldCPUs float64 `json:"heldCpus"` // held for runners whose load does not show yet
+	UsedCPUs float64 `json:"usedCpus"` // BusyCPUs + HeldCPUs
+	// LentCPUs is the part of BusyCPUs that jobs use beyond the CPUs of
+	// their sizes, because nothing else wanted them. The kernel shares the
+	// CPUs evenly between jobs, so a new runner gets them back.
+	LentCPUs  float64 `json:"lentCpus"`
+	UsedMemMB int     `json:"usedMemMb"` // set aside for runners
 	// AvailMemMB is the memory available right now for new runners: what
 	// the server reports as available, minus the reserve and the memory
 	// held for runners whose use does not show yet. -1 = not measured.
@@ -57,6 +60,13 @@ func (c Capacity) FreeShare() float64 {
 // memory.
 func (c Capacity) Fits(z model.Size) bool {
 	return c.CPUs-c.UsedCPUs >= z.CPUs && c.FreeMemMB() >= z.MemMB
+}
+
+// takeBack returns the capacity as a new runner finds it that takes back
+// what the jobs use beyond their sizes.
+func (c Capacity) takeBack() Capacity {
+	c.UsedCPUs -= c.LentCPUs
+	return c
 }
 
 // hold adds a runner of size z that was just placed.
@@ -121,23 +131,51 @@ func heldShare(set model.Settings, r model.Runner, now int64) float64 {
 	return 0
 }
 
+// memFloor is the share of the memory of its size that stays set aside for
+// a runner whose job turned out to use less, for it to grow into.
+const memFloor = 0.5
+
 // CapacityOf returns the capacity of a worker: the CPU load and the
 // available memory st measured on it, and what the given runners set aside
 // and hold.
+//
+// Where the server tells what each runner uses, a runner counts with the
+// larger of what it holds and what it uses, never with both. Elsewhere its
+// use is somewhere in the load of the server, and what it holds comes on top.
 func CapacityOf(set model.Settings, w model.Worker, runners []model.Runner, st WorkerStatus, now int64) Capacity {
 	c := Allocatable(set, w)
 	if st.Connected {
 		c.BusyCPUs = st.BusyCPUs(w.CPUs)
 	}
+	var cur, avg float64 // CPUs in use by runners whose use is known
 	for _, r := range runners {
 		if r.WorkerID != w.ID || !r.Active() {
 			continue
 		}
-		c.UsedMemMB += r.MemMB
 		c.Runners++
 		share := heldShare(set, r, now)
-		c.HeldCPUs += r.CPUs * share
-		c.HeldMemMB += int(float64(r.MemMB) * share)
+		use, known := st.Use(r.Name)
+		if !st.Connected || !known {
+			c.UsedMemMB += r.MemMB
+			c.HeldCPUs += r.CPUs * share
+			c.HeldMemMB += int(float64(r.MemMB) * share)
+			continue
+		}
+		cur += use.CPUs
+		avg += use.CPUsAvg
+		c.HeldCPUs += max(r.CPUs*share-use.CPUsAvg, 0)
+		c.LentCPUs += max(use.CPUsAvg-r.CPUs, 0)
+		// Memory a job once needed it may need again.
+		mem := max(int(float64(r.MemMB)*max(share, memFloor)), use.MemPeakMB)
+		c.UsedMemMB += mem
+		c.HeldMemMB += max(mem-use.MemMB, 0)
+	}
+	if avg > 0 || cur > 0 {
+		// Jobs go up and down all the time and count with their average;
+		// for the rest of the server the higher value counts, as ever.
+		n := float64(w.CPUs)
+		other := max(n*st.CPUPct/100-cur, n*st.CPUAvgPct/100-avg, 0)
+		c.BusyCPUs = min(avg+other, n)
 	}
 	c.UsedCPUs = c.BusyCPUs + c.HeldCPUs
 	if st.Connected && st.At > 0 {
@@ -161,7 +199,25 @@ func (s *snapshot) available(w model.Worker) bool {
 // workers of a tier take turns. Between two that never had one, it is the
 // one with the larger free share. Workers in skip are left out. Without a
 // worker it says why.
+//
+// Only when no worker of any tier has the CPUs idle, it is one where jobs
+// use more than the CPUs of their sizes: they have to share them then.
 func (s *snapshot) pick(z model.Size, caps map[int64]Capacity, skip map[int64]bool) (model.Worker, bool, string) {
+	w, found, why := s.pickIdle(z, caps, skip)
+	if found {
+		return w, true, ""
+	}
+	shared := map[int64]Capacity{}
+	for id, c := range caps {
+		shared[id] = c.takeBack()
+	}
+	if w, found, _ := s.pickIdle(z, shared, skip); found {
+		return w, true, ""
+	}
+	return w, false, why
+}
+
+func (s *snapshot) pickIdle(z model.Size, caps map[int64]Capacity, skip map[int64]bool) (model.Worker, bool, string) {
 	var best model.Worker
 	found := false
 	anyAvailable, anyLargeEnough, memShort := false, false, false
@@ -416,6 +472,10 @@ func (e *Engine) place(s *snapshot, j model.Job, w model.Worker, z model.Size, c
 	}
 	msg := fmt.Sprintf("Worker %s chosen (tier %d, %.1f CPUs and %.0f GB free); starting the runner %s",
 		w.Name, w.Tier, c.FreeCPUs(), float64(c.FreeMemMB())/1024, r.Name)
+	if c.FreeCPUs() < z.CPUs {
+		msg = fmt.Sprintf("Worker %s chosen (tier %d, %.1f CPUs free and %.1f that other jobs use beyond their size, %.0f GB free); starting the runner %s",
+			w.Name, w.Tier, c.FreeCPUs(), c.LentCPUs, float64(c.FreeMemMB())/1024, r.Name)
+	}
 	if model.IsPool(w.ID) {
 		for _, p := range s.pools {
 			if p.WorkerID() == w.ID {

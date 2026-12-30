@@ -118,8 +118,9 @@ gets too little memory is killed.
 - **CPU is measured, never limited.** A job starts on a worker that has the CPUs of its size free *right now*, and
   may then use every CPU nothing else wants. Free is what the server really has idle, whatever keeps it busy: jobs of
   CI-Plane or anything else that runs there.
-- **Memory is a minimum, set aside and measured.** The memory of the size is set aside on the worker for as long as
-  the runner exists, and among the jobs the kernel takes it from the job last. It is not the job's limit: a job may
+- **Memory is set aside, then measured.** The memory of the size is set aside for a new runner. Once its job has
+  settled, what the job turned out to need counts instead, but never less than half the memory of its size. Among the
+  jobs the kernel takes memory last from those below the memory of their size. It is not the job's limit: a job may
   use more while the other jobs leave it room, up to three quarters of what the worker gives its runners. All runners of a worker
   together never get more than that ([Memory](#-memory)).
 
@@ -137,19 +138,36 @@ evenly over two minutes (*A new runner holds its CPUs for* in the settings), whi
 in the measurement. After that only its real load counts: a `large` job
 that uses one CPU leaves the other seven to the next job.
 
+Where each job has a slice ([Memory](#-memory)), the worker also reports what each runner uses. Then nothing is
+counted twice, and one job cannot close a worker:
+
+- A new runner holds only what it does not use yet: one that holds 4 CPUs and already uses 3 of them takes 4, not 7.
+- A job may use far more CPUs than its size while nothing else wants them. The kernel shares CPUs evenly between jobs,
+  so these **lent** CPUs are there for a new runner as soon as it asks. When no worker of any tier has the CPUs of the
+  size idle, a job starts where they are lent:
+
+```
+free CPUs with lent ones = free CPUs + the CPUs jobs use beyond their sizes
+```
+
+So on a full worker every job still finds the CPUs of its size, and jobs wait only when those are really in use.
+
 **Free memory.** Memory is counted twice, and the smaller value is what a job finds:
 
 ```
-set aside  = memory × 90 % − 1 GB − the memory of the sizes of its runners
-available  = memory available right now − 1 GB − memory held for new runners
+set aside  = memory × 90 % − 1 GB − the memory set aside for its runners
+available  = memory available right now − 1 GB − memory set aside but not used yet
 ```
 
-Set aside means the memory of all sizes together fits what the worker gives its runners, so every job can have
-the memory of its size at the same time. Available is what the server really has: runners that use more than their size, and other work on the server, take from it. Like CPUs, a new runner
-holds the memory of its size until its use shows in the measurement.
+For a runner, the memory of its size is set aside until its job begins, and goes down over the same two minutes as the
+CPUs it holds. What stays is the most the job has needed so far, or half the memory of its size if that is more: room
+to grow into. The cache of files does not count, as the kernel takes it back. Without slices the worker cannot tell its
+runners apart, and the memory of the size stays set aside for as long as the runner exists.
+
+Available is what the server really has: other work on the server takes from it.
 
 **Eligible** is a worker that is switched on, online (connected, healthy, enough free disk) and not draining, and
-that has the free CPUs and the free memory of the size.
+that has the free CPUs (idle ones first, lent ones only when no worker has them idle) and the free memory of the size.
 
 **Order.** The lowest **tier** with room wins; inside a tier, the eligible workers and the pools with room
 take turns: the one whose last runner is the longest ago is next. The runners in the store say whose turn it is, so a
@@ -248,7 +266,8 @@ mirror, the slice with its memory limit and the CPU priority ([Pools](pools.md#-
   server from a job that uses its full limit. Placing by measured load and a priority per worker do both.
 - **Memory as a minimum, not a limit.** A fixed limit per job has to be set for the job's largest moment, so most of
   the time memory sits set aside and unused, and few jobs fit on a worker. A minimum per job and one limit for all
-  runners together let jobs share the memory, while the server stays safe. The price: when several jobs need much at
+  runners together let jobs share the memory, while the server stays safe. For the same reason a job that needs less
+  than its size does not keep the rest from the next job. The price: when several jobs need much at
   once, one of them is stopped; it is run again. Setting the job's cgroup takes one short privileged container per
   job, and one to stop it. See [Memory](#-memory).
 - **A slow check stays.** Webhooks are the fast path; once a minute CI-Plane compares its state with GitHub, and

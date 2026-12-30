@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/saschazesiger/CI-Plane/internal/model"
 )
@@ -97,6 +98,35 @@ type Status struct {
 	CPUs       int // how many CPUs the server has; 0 = not reported
 	DiskFreeMB int
 	DiskMB     int
+	// Uses is what each runner on the server uses, by UseKey of its name.
+	// nil = the server cannot tell its runners apart.
+	Uses map[string]Use
+}
+
+// Use is what one runner really uses, its containers and everything they
+// started.
+type Use struct {
+	CPUs      float64 // over the last few seconds
+	CPUsAvg   float64 // the same, smoothed over about a minute
+	MemMB     int     // memory that cannot be taken back: without the cache of files
+	MemPeakMB int     // the most MemMB was so far
+}
+
+// UseKey is the key of a runner in Uses: its name without what a cgroup of
+// systemd gives another meaning.
+func UseKey(name string) string {
+	return strings.Map(func(c rune) rune {
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' {
+			return c
+		}
+		return -1
+	}, name)
+}
+
+// Use returns what the runner of that name uses, if the server knows.
+func (st Status) Use(name string) (Use, bool) {
+	u, ok := st.Uses[UseKey(name)]
+	return u, ok
 }
 
 // BusyCPUs is how many of n CPUs are in use by anything on the server: the

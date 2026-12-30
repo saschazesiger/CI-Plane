@@ -9,6 +9,7 @@ import (
 
 	"github.com/saschazesiger/CI-Plane/internal/engine"
 	"github.com/saschazesiger/CI-Plane/internal/model"
+	"github.com/saschazesiger/CI-Plane/internal/provider"
 	"github.com/saschazesiger/CI-Plane/internal/sim"
 	"github.com/saschazesiger/CI-Plane/internal/store"
 )
@@ -1258,5 +1259,74 @@ func TestMemoryIsAMinimumAndMeasured(t *testing.T) {
 	}
 	if assigned != 3 {
 		t.Fatalf("%d jobs placed with 13.4 GB for runners", assigned)
+	}
+}
+
+// Where a worker tells what each runner uses, a runner counts once: with
+// what it holds or with what it uses, whichever is more.
+func TestRunnerCountsWithWhatItUses(t *testing.T) {
+	set := model.DefaultSettings()
+	w := model.Worker{ID: 1, CPUs: 16, MemMB: 64 * 1024}
+	now := int64(1_000_000)
+	young := model.Runner{Name: "ci-plane-a-1", WorkerID: 1, State: model.RunnerBusy, BusyAt: now, CPUs: 4, MemMB: 8192}
+	old := model.Runner{Name: "ci-plane-a-2", WorkerID: 1, State: model.RunnerBusy, BusyAt: now - 600_000, CPUs: 4, MemMB: 8192}
+	greedy := old
+	greedy.Name = "ci-plane-a-3"
+	st := engine.WorkerStatus{Connected: true, At: 1, CPUPct: 87.5, CPUAvgPct: 87.5, MemAvailMB: 50 * 1024, Uses: map[string]provider.Use{
+		"ciplanea1": {CPUs: 3, CPUsAvg: 3, MemMB: 500, MemPeakMB: 500},
+		"ciplanea2": {CPUs: 1, CPUsAvg: 1, MemMB: 1000, MemPeakMB: 1000},
+		"ciplanea3": {CPUs: 9, CPUsAvg: 9, MemMB: 9000, MemPeakMB: 10000},
+	}}
+	c := engine.CapacityOf(set, w, []model.Runner{young, old, greedy}, st, now)
+	// 3 + 1 + 9 by the runners and 1 by the rest of the server. The young
+	// one holds 4 and uses 3 of them; the greedy one uses 5 more than its 4.
+	if c.BusyCPUs != 14 || c.HeldCPUs != 1 || c.LentCPUs != 5 {
+		t.Fatalf("busy %v, held %v, lent %v; want 14, 1 and 5", c.BusyCPUs, c.HeldCPUs, c.LentCPUs)
+	}
+	// 8 GB for the new one, half its size for the modest one, the peak of
+	// the greedy one.
+	if want := 8192 + 4096 + 10000; c.UsedMemMB != want {
+		t.Fatalf("set aside %d MB, want %d", c.UsedMemMB, want)
+	}
+	if want := 50*1024 - set.ReserveMemMB - (8192 - 500) - (4096 - 1000) - 1000; c.AvailMemMB != want {
+		t.Fatalf("available %d MB, want %d", c.AvailMemMB, want)
+	}
+	// Without its use, a runner counts as before.
+	st.Uses = nil
+	if c := engine.CapacityOf(set, w, []model.Runner{young, old}, st, now); c.HeldCPUs != 4 || c.LentCPUs != 0 || c.UsedMemMB != 2*8192 {
+		t.Fatalf("unknown use: %+v", c)
+	}
+}
+
+// One job that takes every idle CPU does not close a worker: the CPUs beyond
+// its size go to the next job. But a worker with idle CPUs is better, even
+// in a later tier.
+func TestGreedyJobSharesItsCPUs(t *testing.T) {
+	r := newRig(t)
+	a := r.workerSized("alpha", 1, 16, 64*1024)
+	b := r.workerSized("beta", 2, 8, 64*1024)
+	greedy := r.queue("acme/api", 1000)
+	r.pass(2)
+	r.world.Step()
+	r.pass(2)
+	r.world.Step()
+	r.pass(2)
+	r.advance(130)
+	st := r.world.Status(a.ID)
+	st.CPUPct, st.CPUAvgPct = 100, 100
+	st.Uses = map[string]provider.Use{provider.UseKey(r.runner(r.job(greedy).RunnerID).Name): {CPUs: 16, CPUsAvg: 16, MemMB: 2000, MemPeakMB: 2000}}
+	r.world.SetStatus(a.ID, st)
+	var on []int64
+	for i := 0; i < 4; i++ {
+		id := r.queue("acme/web", 1000)
+		r.pass(2)
+		if j := r.job(id); j.RunnerID != "" {
+			on = append(on, r.runner(j.RunnerID).WorkerID)
+		}
+	}
+	// beta first; then alpha, whose 14.4 CPUs hold three sizes of 4, one of
+	// them the greedy job's.
+	if len(on) != 3 || on[0] != b.ID || on[1] != a.ID || on[2] != a.ID {
+		t.Fatalf("jobs on workers %v, want %d and then twice %d", on, b.ID, a.ID)
 	}
 }

@@ -178,3 +178,30 @@ func TestSmoothedCPU(t *testing.T) {
 		t.Fatalf("busy CPUs: %v", st.BusyCPUs(10))
 	}
 }
+
+func TestUsageOfEachRunner(t *testing.T) {
+	line := func(rest string) string { return "stats 0.52 12.5 2048 8192 30000 100000 8" + rest }
+	if st, ok := parseStats(line(" uses 100.00 ciplanea1:5000000:300")); !ok || st.CPUs != 8 {
+		t.Fatalf("line with uses: %+v %v", st, ok)
+	}
+	var u usage
+	u = u.next(line(" uses 100.00 a1:5000000:300"))
+	if u.uses == nil || len(u.uses) != 0 {
+		t.Fatalf("first line: %+v", u.uses)
+	}
+	u = u.next(line(" uses 105.00 a1:15000000:900 b2:1000000:50"))
+	if got := u.uses["a1"]; got.CPUs != 2 || got.CPUsAvg != 2 || got.MemMB != 900 || len(u.uses) != 1 {
+		t.Fatalf("second line: %+v", u.uses)
+	}
+	u = u.next(line(" uses 110.00 a1:15000000:400 b2:6000000:60"))
+	if got := u.uses["a1"]; got.CPUs != 0 || got.CPUsAvg < 1.5 || got.MemMB != 400 || got.MemPeakMB != 900 {
+		t.Fatalf("third line: %+v", got)
+	}
+	if got := u.uses["b2"].CPUs; got != 1 {
+		t.Fatalf("second runner: %v", got)
+	}
+	// A server without slices does not know, which is not the same as nothing.
+	if u = u.next(line("")); u.uses != nil {
+		t.Fatalf("without slices: %+v", u.uses)
+	}
+}

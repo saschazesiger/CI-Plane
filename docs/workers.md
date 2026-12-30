@@ -19,7 +19,7 @@ plain `docker` commands there. Nothing else is installed.
 | Root | Once, to paste the setup command. CI-Plane itself logs in as the user `ci-plane`. |
 
 Size the machine for the jobs: a worker with 16 CPUs and 64 GB offers 14.4 CPUs and 56.6 GB after the default reserve
-of 10 % and 1 GB. The memory of a size is set aside per job as its minimum, so it holds seven standard jobs (8 GB
+of 10 % and 1 GB. The memory of a size is set aside for each new job, so it takes seven standard jobs at once (8 GB
 each) at most, and fewer when they really use more ([Memory](how-it-works.md#-memory)). CPUs are not
 reserved: a job starts when the CPUs of its size are free at that moment, so how many jobs run side by side depends
 on what they, and everything else on the server, really use. A worker with 8 CPUs offers 7.2 and cannot start a

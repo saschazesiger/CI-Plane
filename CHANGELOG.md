@@ -4,6 +4,10 @@ All notable changes to CI-Plane. Versions follow [Semantic Versioning](https://s
 
 ## Unreleased
 
+- **Workers fill up by what jobs really use.** A worker now reports what each runner uses. A new runner no longer
+  counts twice (with the CPUs it holds and the ones it already uses), a single job that takes every idle CPU no longer
+  closes a worker for the others, and a job that needs less memory than its size leaves the rest to the next one
+  ([Free CPUs and memory](docs/how-it-works.md#-choosing-a-worker)).
 - **Providers are modules.** GitHub-hosted runners, CircleCI and Depot each describe themselves, and the form, the
   budget, the usage and the checks of a pool work from that: every provider is added and edited the same way, and a
   new one is one package ([Providers](docs/providers.md)).

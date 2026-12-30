@@ -26,6 +26,7 @@ import (
 	"github.com/saschazesiger/CI-Plane/internal/api"
 	"github.com/saschazesiger/CI-Plane/internal/engine"
 	"github.com/saschazesiger/CI-Plane/internal/model"
+	"github.com/saschazesiger/CI-Plane/internal/provider"
 	"github.com/saschazesiger/CI-Plane/internal/secret"
 	"github.com/saschazesiger/CI-Plane/internal/store"
 )
@@ -324,6 +325,16 @@ func statsScript(every time.Duration) string {
 [ -n "$r" ] && [ -e "$r" ] || r=/var/lib/docker
 [ -e "$r" ] || r=/
 s() { awk '/^cpu /{print $2+$3+$4+$5+$6+$7+$8+$9, $5+$6}' /proc/stat; }
+g=/sys/fs/cgroup/` + cgroupSlice + `
+u() {
+  [ -r "$g/cpu.stat" ] || return 0
+  printf ' uses %s' "$(cut -d' ' -f1 /proc/uptime)"
+  for d in "$g"/ciplane-*.slice; do
+    [ -r "$d/cpu.stat" ] || continue
+    k=${d##*/ciplane-}
+    awk -v k="${k%.slice}" '$1=="usage_usec"{c=$2} $1=="anon"||$1=="shmem"||$1=="kernel_stack"||$1=="pagetables"||$1=="slab_unreclaimable"{m+=$2} END{printf " %s:%.0f:%d", k, c, m/1048576}' "$d/cpu.stat" "$d/memory.stat" 2>/dev/null || :
+  done
+}
 p=$(s); sleep 1
 while :; do
   c=$(s)
@@ -331,7 +342,7 @@ while :; do
   mem=$(awk '/^MemAvailable:/{a=$2} /^MemTotal:/{t=$2} END{print int(a/1024), int(t/1024)}' /proc/meminfo)
   disk=$(df -Pm "$r" | awk 'NR==2{print $4, $2}')
   n=$(nproc 2>/dev/null || grep -c ^processor /proc/cpuinfo)
-  echo "stats $(cut -d' ' -f1 /proc/loadavg) $cpu $mem $disk $n"
+  echo "stats $(cut -d' ' -f1 /proc/loadavg) $cpu $mem $disk $n$(u)"
   p=$c
   sleep ` + strconv.Itoa(sec) + `
 done`
@@ -339,8 +350,10 @@ done`
 
 // parseStats reads "stats load1 cpu memAvail memTotal diskFree disk cpus".
 // The number of CPUs is reported with every line: a server can get more of
-// them, or more memory, long after it was added.
+// them, or more memory, long after it was added. Where every job has a
+// slice, "uses ..." follows, which is for usage.
 func parseStats(line string) (engine.WorkerStatus, bool) {
+	line, _, _ = strings.Cut(line, " uses ")
 	f := strings.Fields(line)
 	if len(f) != 8 || f[0] != "stats" {
 		return engine.WorkerStatus{}, false
@@ -364,6 +377,57 @@ func parseStats(line string) (engine.WorkerStatus, bool) {
 	}
 	return engine.WorkerStatus{Connected: true, At: store.Now(), Load1: load, CPUPct: cpu,
 		MemAvailMB: n[0], MemTotalMB: n[1], DiskFreeMB: n[2], DiskMB: n[3], CPUs: cpus}, true
+}
+
+// usage is what the slices of the jobs of a worker had used at one moment.
+type usage struct {
+	at   float64            // seconds, on the clock of the worker
+	usec map[string]float64 // CPU time so far, by runner
+	uses map[string]provider.Use
+}
+
+// next reads the part "uses <uptime> <runner>:<CPU microseconds>:<MB> ..."
+// of a line of live values and works out what each runner used since the
+// line before. A line without that part is a server without slices: nil
+// uses. A runner seen for the first time has no use yet, so that it is not
+// taken for one that does nothing.
+func (u usage) next(line string) usage {
+	_, part, ok := strings.Cut(line, " uses ")
+	f := strings.Fields(part)
+	if !ok || len(f) == 0 {
+		return usage{}
+	}
+	at, err := strconv.ParseFloat(f[0], 64)
+	if err != nil {
+		return usage{}
+	}
+	out := usage{at: at, usec: map[string]float64{}, uses: map[string]provider.Use{}}
+	dt := at - u.at
+	for _, s := range f[1:] {
+		p := strings.Split(s, ":")
+		if len(p) != 3 {
+			continue
+		}
+		usec, err1 := strconv.ParseFloat(p[1], 64)
+		mem, err2 := strconv.Atoi(p[2])
+		if err1 != nil || err2 != nil {
+			continue
+		}
+		out.usec[p[0]] = usec
+		before, seen := u.usec[p[0]]
+		if !seen || dt <= 0 || usec < before {
+			continue
+		}
+		cur := provider.Use{CPUs: (usec - before) / 1e6 / dt, MemMB: mem, MemPeakMB: mem}
+		cur.CPUsAvg = cur.CPUs
+		if prev, ok := u.uses[p[0]]; ok {
+			a := 1 - math.Exp(-dt/cpuWindow.Seconds())
+			cur.CPUsAvg = prev.CPUsAvg + a*(cur.CPUs-prev.CPUsAvg)
+			cur.MemPeakMB = max(mem, prev.MemPeakMB)
+		}
+		out.uses[p[0]] = cur
+	}
+	return out
 }
 
 // cpuWindow is the time over which the CPU value is smoothed. One sample
@@ -400,6 +464,7 @@ func (m *Manager) stream(ctx context.Context, c *conn, t transport) bool {
 	stale := time.NewTimer(m.staleAfter)
 	defer stale.Stop()
 	got := false
+	var used usage
 	for {
 		select {
 		case <-ctx.Done():
@@ -407,6 +472,8 @@ func (m *Manager) stream(ctx context.Context, c *conn, t transport) bool {
 		case l := <-lines:
 			if st, ok := parseStats(l); ok {
 				got = true
+				used = used.next(l)
+				st.Uses = used.uses
 				c.mu.Lock()
 				st.CPUAvgPct = smooth(c.status, st)
 				c.status = st
