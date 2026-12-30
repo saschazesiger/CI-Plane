@@ -104,8 +104,7 @@ type Status struct {
 	// OtherCPUs is how many CPUs everything but the runners in Uses uses,
 	// smoothed like CPUAvgPct. Only with Uses.
 	OtherCPUs float64
-	// Past is what the latest runners that ended used: CPUsAvg over all
-	// their time, MemPeakMB at most.
+	// Past is the MemPeakMB of the latest runners that ended.
 	Past []Use
 }
 

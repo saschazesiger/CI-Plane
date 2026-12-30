@@ -212,7 +212,7 @@ func TestUsageOfEachRunner(t *testing.T) {
 	}
 	u = u.next(line(" uses 150.00 a1:55000000:400"))
 	u = u.next(line(" uses 155.00"))
-	if len(u.past) != 1 || u.past[0].CPUsAvg != 1 || u.past[0].MemPeakMB != 900 {
+	if len(u.past) != 1 || u.past[0].MemPeakMB != 900 {
 		t.Fatalf("past: %+v", u.past)
 	}
 	// A server without slices does not know, which is not the same as nothing.
@@ -260,7 +260,7 @@ func TestPastRunnersOutliveARestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	st := run(again, lines{head + "200.00"})
-	if len(st.Past) != 1 || st.Past[0].CPUsAvg != 2 || st.Past[0].MemPeakMB != 700 {
+	if len(st.Past) != 1 || st.Past[0].MemPeakMB != 700 {
 		t.Fatalf("after a restart: %+v", st.Past)
 	}
 }

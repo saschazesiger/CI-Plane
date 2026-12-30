@@ -1279,9 +1279,10 @@ func TestRunnerCountsWithWhatItUses(t *testing.T) {
 	}}
 	c := engine.CapacityOf(set, w, []model.Runner{young, old, greedy}, st, now)
 	// 3 + 1 + 9 by the runners and 1 by the rest of the server. The young
-	// one holds 4 and uses 3 of them; the greedy one uses 5 more than its 4.
-	if c.BusyCPUs != 14 || c.HeldCPUs != 1 || c.LentCPUs != 5 {
-		t.Fatalf("busy %v, held %v, lent %v; want 14, 1 and 5", c.BusyCPUs, c.HeldCPUs, c.LentCPUs)
+	// one holds 4 and uses 3 of them, the modest one counts with half its 4;
+	// the greedy one uses 5 more than its 4.
+	if c.BusyCPUs != 14 || c.HeldCPUs != 2 || c.LentCPUs != 5 {
+		t.Fatalf("busy %v, held %v, lent %v; want 14, 2 and 5", c.BusyCPUs, c.HeldCPUs, c.LentCPUs)
 	}
 	// The memory of its size for each, and the peak of the greedy one.
 	if want := 8192 + 8192 + 10000; c.UsedMemMB != want {
@@ -1296,16 +1297,13 @@ func TestRunnerCountsWithWhatItUses(t *testing.T) {
 	if c = engine.CapacityOf(set, w, []model.Runner{young, old}, st, now); c.BusyCPUs != 5 {
 		t.Fatalf("busy %v after a job ended, want 5", c.BusyCPUs)
 	}
-	// Once enough runners ended here, the next are expected to be like
-	// them: 1 and 5 CPUs, of which 4 count, are 2.5; 2 GB and 4 GB are 3 GB
-	// and 1 GB on top, which is half the size.
+	// Once enough runners ended here, the next are expected to need as much
+	// memory: 2 GB and 4 GB are 3 GB and 1 GB on top, which is half the size.
 	for i := 0; i < 5; i++ {
-		st.Past = append(st.Past, provider.Use{CPUsAvg: 1, MemPeakMB: 2048}, provider.Use{CPUsAvg: 5, MemPeakMB: 4096})
+		st.Past = append(st.Past, provider.Use{MemPeakMB: 2048}, provider.Use{MemPeakMB: 4096})
 	}
-	starting := young
-	starting.Name, starting.State, starting.BusyAt = "ci-plane-a-4", model.RunnerStarting, 0
-	c = engine.CapacityOf(set, w, []model.Runner{starting, old}, st, now)
-	if c.HeldCPUs != 2.5 || c.UsedMemMB != 2*4096 {
+	c = engine.CapacityOf(set, w, []model.Runner{young, old}, st, now)
+	if c.UsedMemMB != 2*4096 {
 		t.Fatalf("after ten runners: %+v", c)
 	}
 	// Without its use, a runner counts as before.
@@ -1345,5 +1343,37 @@ func TestGreedyJobSharesItsCPUs(t *testing.T) {
 	// them the greedy job's.
 	if len(on) != 3 || on[0] != b.ID || on[1] != a.ID || on[2] != a.ID {
 		t.Fatalf("jobs on workers %v, want %d and then twice %d", on, b.ID, a.ID)
+	}
+}
+
+// Jobs that wait for a slow line use next to no CPU. They still count with
+// half their size, or a worker would take the more of them the slower its
+// line is.
+func TestQuietJobsDoNotPileUp(t *testing.T) {
+	r := newRig(t)
+	w := r.workerSized("alpha", 1, 16, 256*1024) // 14.4 CPUs may be used
+	st := r.world.Status(w.ID)
+	st.Uses = map[string]provider.Use{}
+	r.world.SetStatus(w.ID, st)
+	for i := 0; i < 30; i++ {
+		r.queue("acme/api", 1000)
+	}
+	for i := 0; i < 10; i++ {
+		r.pass(2)
+		r.world.Step()
+		r.pass(2)
+		r.world.Step() // what was placed runs now
+		r.pass(2)
+		r.advance(130)
+		uses := map[string]provider.Use{}
+		for _, x := range r.active() {
+			uses[provider.UseKey(x.Name)] = provider.Use{CPUs: 0.1, CPUsAvg: 0.1, MemMB: 200, MemPeakMB: 200}
+		}
+		st.Uses = uses
+		r.world.SetStatus(w.ID, st)
+	}
+	// Each counts with 2 of its 4 CPUs, and a new one needs 4: six.
+	if n := len(r.active()); n != 6 {
+		t.Fatalf("%d quiet jobs on 16 CPUs, want 6", n)
 	}
 }

@@ -387,15 +387,12 @@ type usage struct {
 	at    float64            // seconds, on the clock of the worker
 	usec  map[string]float64 // CPU time so far, by runner
 	uses  map[string]provider.Use
-	sums  map[string]sum
-	past  []provider.Use // the runners that ended, oldest first
-	added bool           // the last line added to past
+	secs  map[string]float64 // how long each was measured
+	past  []provider.Use     // the runners that ended, oldest first
+	added bool               // the last line added to past
 	// other is how many CPUs everything but the runners uses, smoothed.
 	other float64
 }
-
-// sum adds up the time a runner was measured and the CPU time it used in it.
-type sum struct{ sec, cpu float64 }
 
 const (
 	// pastRunners is how many ended runners tell what the next will need.
@@ -419,7 +416,7 @@ func (u usage) next(line string) usage {
 	if err != nil {
 		return usage{past: u.past}
 	}
-	out := usage{at: at, usec: map[string]float64{}, uses: map[string]provider.Use{}, sums: map[string]sum{}, past: u.past}
+	out := usage{at: at, usec: map[string]float64{}, uses: map[string]provider.Use{}, secs: map[string]float64{}, past: u.past}
 	dt := at - u.at
 	for _, s := range f[1:] {
 		p := strings.Split(s, ":")
@@ -444,7 +441,7 @@ func (u usage) next(line string) usage {
 			cur.MemPeakMB = max(mem, prev.MemPeakMB)
 		}
 		out.uses[p[0]] = cur
-		out.sums[p[0]] = sum{u.sums[p[0]].sec + dt, u.sums[p[0]].cpu + (usec-before)/1e6}
+		out.secs[p[0]] = u.secs[p[0]] + dt
 	}
 	if st, ok := parseStats(line); ok {
 		out.other = float64(st.CPUs) * st.CPUPct / 100
@@ -456,14 +453,14 @@ func (u usage) next(line string) usage {
 			out.other = u.other + (1-math.Exp(-dt/cpuWindow.Seconds()))*(out.other-u.other)
 		}
 	}
-	for name, s := range u.sums {
-		if _, still := out.usec[name]; still || s.sec < pastMinSec {
+	for name, sec := range u.secs {
+		if _, still := out.usec[name]; still || sec < pastMinSec {
 			continue
 		}
 		// A new slice each time: the status that was handed out keeps its own.
 		keep := out.past[max(len(out.past)-pastRunners+1, 0):]
 		out.past = append(append(make([]provider.Use, 0, len(keep)+1), keep...),
-			provider.Use{CPUsAvg: s.cpu / s.sec, MemPeakMB: u.uses[name].MemPeakMB})
+			provider.Use{MemPeakMB: u.uses[name].MemPeakMB})
 		out.added = true
 	}
 	return out
