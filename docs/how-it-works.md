@@ -118,8 +118,9 @@ gets too little memory is killed.
 - **CPU is measured, never limited.** A job starts on a worker that has the CPUs of its size free *right now*, and
   may then use every CPU nothing else wants. Free is what the server really has idle, whatever keeps it busy: jobs of
   CI-Plane or anything else that runs there.
-- **Memory is set aside, then measured.** The memory of the size is set aside for a new runner. Once its job has
-  settled, what the job turned out to need counts instead, but never less than half the memory of its size. Among the
+- **Memory is set aside by experience.** The memory of the size must be free for a job to start. What is then set aside
+  is what jobs on this worker turned out to need, at least half the memory of the size, and more once the job uses
+  more. Among the
   jobs the kernel takes memory last from those below the memory of their size. It is not the job's limit: a job may
   use more while the other jobs leave it room, up to three quarters of what the worker gives its runners. All runners of a worker
   together never get more than that ([Memory](#-memory)).
@@ -142,6 +143,9 @@ Where each job has a slice ([Memory](#-memory)), the worker also reports what ea
 counted twice, and one job cannot close a worker:
 
 - A new runner holds only what it does not use yet: one that holds 4 CPUs and already uses 3 of them takes 4, not 7.
+- Once ten runners ended on a worker, a new one holds what the latest ones (up to 60) needed on average instead of all the
+  CPUs of its size, but at least half of them. Jobs that wait for downloads for most of a minute then do not keep an
+  idle server closed. To start, a job still needs the CPUs of its size free.
 - A job may use far more CPUs than its size while nothing else wants them. The kernel shares CPUs evenly between jobs,
   so these **lent** CPUs are there for a new runner as soon as it asks. When no worker of any tier has the CPUs of the
   size idle, a job starts where they are lent:
@@ -159,9 +163,9 @@ set aside  = memory × 90 % − 1 GB − the memory set aside for its runners
 available  = memory available right now − 1 GB − memory set aside but not used yet
 ```
 
-For a runner, the memory of its size is set aside until its job begins, and goes down over the same two minutes as the
-CPUs it holds. What stays is the most the job has needed so far, or half the memory of its size if that is more: room
-to grow into. The cache of files does not count, as the kernel takes it back. Without slices the worker cannot tell its
+The memory of its size is set aside for a runner, or the most its job has needed so far if that is more. Once ten
+runners ended on a worker, what the latest ones (up to 60) needed at most counts instead of the size: their average and
+the usual distance from it on top, between half the memory of the size and all of it. The cache of files does not count, as the kernel takes it back. Without slices the worker cannot tell its
 runners apart, and the memory of the size stays set aside for as long as the runner exists.
 
 Available is what the server really has: other work on the server takes from it.

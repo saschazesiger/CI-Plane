@@ -101,6 +101,9 @@ type Status struct {
 	// Uses is what each runner on the server uses, by UseKey of its name.
 	// nil = the server cannot tell its runners apart.
 	Uses map[string]Use
+	// Past is what the latest runners that ended used: CPUsAvg over all
+	// their time, MemPeakMB at most.
+	Past []Use
 }
 
 // Use is what one runner really uses, its containers and everything they

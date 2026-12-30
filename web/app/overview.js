@@ -123,7 +123,7 @@ export default {
       `<div class="ds-stack" id="alerts"${d.alerts.length ? '' : ' hidden'}>${alertsHtml(d.alerts)}</div>` +
       tilesHtml(d) +
       `<section class="ds-card"><div class="ds-card__row"><h2 class="ds-card__title">Capacity</h2><a class="ds-btn ds-btn--text ds-sm" href="#/workers">All workers</a></div>` +
-        '<p class="ds-muted">CPUs taken: what is busy on each worker right now, whatever uses it, plus what runners that have just started hold. Memory: what is set aside for its runners, for new ones the memory of their sizes and later what their jobs need, of what it can give. A job goes where its size finds both free, and its memory is also available right now.</p>' +
+        '<p class="ds-muted">CPUs taken: what is busy on each worker right now, whatever uses it, plus what runners that have just started hold. Memory: what is set aside for its runners, the memory of their sizes or what jobs turned out to need there, of what it can give. A job goes where its size finds both free, and its memory is also available right now.</p>' +
         `<div id="capacity-slot">${capacityHtml(d.workers)}</div></section>` +
       '<div class="ds-grid-2">' +
         `<section class="ds-card"><div class="ds-card__row"><h2 class="ds-card__title">Running and waiting</h2><a class="ds-btn ds-btn--text ds-sm" href="#/jobs">All jobs</a></div>` +

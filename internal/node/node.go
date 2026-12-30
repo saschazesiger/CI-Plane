@@ -71,6 +71,7 @@ type conn struct {
 	cancel context.CancelFunc
 	done   chan struct{}
 	wake   chan struct{}
+	used   usage // only for stream; outlives a lost connection
 
 	mu     sync.Mutex
 	t      transport // nil while disconnected
@@ -384,24 +385,36 @@ type usage struct {
 	at   float64            // seconds, on the clock of the worker
 	usec map[string]float64 // CPU time so far, by runner
 	uses map[string]provider.Use
+	sums map[string]sum
+	past []provider.Use // the runners that ended, oldest first
 }
+
+// sum adds up the time a runner was measured and the CPU time it used in it.
+type sum struct{ sec, cpu float64 }
+
+const (
+	// pastRunners is how many ended runners tell what the next will need.
+	pastRunners = 60
+	// pastMinSec is how long one must have run to tell anything.
+	pastMinSec = 30
+)
 
 // next reads the part "uses <uptime> <runner>:<CPU microseconds>:<MB> ..."
 // of a line of live values and works out what each runner used since the
 // line before. A line without that part is a server without slices: nil
 // uses. A runner seen for the first time has no use yet, so that it is not
-// taken for one that does nothing.
+// taken for one that does nothing. A runner that is gone joins the past ones.
 func (u usage) next(line string) usage {
 	_, part, ok := strings.Cut(line, " uses ")
 	f := strings.Fields(part)
 	if !ok || len(f) == 0 {
-		return usage{}
+		return usage{past: u.past}
 	}
 	at, err := strconv.ParseFloat(f[0], 64)
 	if err != nil {
-		return usage{}
+		return usage{past: u.past}
 	}
-	out := usage{at: at, usec: map[string]float64{}, uses: map[string]provider.Use{}}
+	out := usage{at: at, usec: map[string]float64{}, uses: map[string]provider.Use{}, sums: map[string]sum{}, past: u.past}
 	dt := at - u.at
 	for _, s := range f[1:] {
 		p := strings.Split(s, ":")
@@ -426,6 +439,16 @@ func (u usage) next(line string) usage {
 			cur.MemPeakMB = max(mem, prev.MemPeakMB)
 		}
 		out.uses[p[0]] = cur
+		out.sums[p[0]] = sum{u.sums[p[0]].sec + dt, u.sums[p[0]].cpu + (usec-before)/1e6}
+	}
+	for name, s := range u.sums {
+		if _, still := out.usec[name]; still || s.sec < pastMinSec {
+			continue
+		}
+		// A new slice each time: the status that was handed out keeps its own.
+		keep := out.past[max(len(out.past)-pastRunners+1, 0):]
+		out.past = append(append(make([]provider.Use, 0, len(keep)+1), keep...),
+			provider.Use{CPUsAvg: s.cpu / s.sec, MemPeakMB: u.uses[name].MemPeakMB})
 	}
 	return out
 }
@@ -464,7 +487,6 @@ func (m *Manager) stream(ctx context.Context, c *conn, t transport) bool {
 	stale := time.NewTimer(m.staleAfter)
 	defer stale.Stop()
 	got := false
-	var used usage
 	for {
 		select {
 		case <-ctx.Done():
@@ -472,8 +494,8 @@ func (m *Manager) stream(ctx context.Context, c *conn, t transport) bool {
 		case l := <-lines:
 			if st, ok := parseStats(l); ok {
 				got = true
-				used = used.next(l)
-				st.Uses = used.uses
+				c.used = c.used.next(l)
+				st.Uses, st.Past = c.used.uses, c.used.past
 				c.mu.Lock()
 				st.CPUAvgPct = smooth(c.status, st)
 				c.status = st

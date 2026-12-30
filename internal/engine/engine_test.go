@@ -1283,13 +1283,24 @@ func TestRunnerCountsWithWhatItUses(t *testing.T) {
 	if c.BusyCPUs != 14 || c.HeldCPUs != 1 || c.LentCPUs != 5 {
 		t.Fatalf("busy %v, held %v, lent %v; want 14, 1 and 5", c.BusyCPUs, c.HeldCPUs, c.LentCPUs)
 	}
-	// 8 GB for the new one, half its size for the modest one, the peak of
-	// the greedy one.
-	if want := 8192 + 4096 + 10000; c.UsedMemMB != want {
+	// The memory of its size for each, and the peak of the greedy one.
+	if want := 8192 + 8192 + 10000; c.UsedMemMB != want {
 		t.Fatalf("set aside %d MB, want %d", c.UsedMemMB, want)
 	}
-	if want := 50*1024 - set.ReserveMemMB - (8192 - 500) - (4096 - 1000) - 1000; c.AvailMemMB != want {
+	if want := 50*1024 - set.ReserveMemMB - (8192 - 500) - (8192 - 1000) - 1000; c.AvailMemMB != want {
 		t.Fatalf("available %d MB, want %d", c.AvailMemMB, want)
+	}
+	// Once enough runners ended here, the next are expected to be like
+	// them: 1 and 5 CPUs, of which 4 count, are 2.5; 2 GB and 4 GB are 3 GB
+	// and 1 GB on top, which is half the size.
+	for i := 0; i < 5; i++ {
+		st.Past = append(st.Past, provider.Use{CPUsAvg: 1, MemPeakMB: 2048}, provider.Use{CPUsAvg: 5, MemPeakMB: 4096})
+	}
+	starting := young
+	starting.Name, starting.State, starting.BusyAt = "ci-plane-a-4", model.RunnerStarting, 0
+	c = engine.CapacityOf(set, w, []model.Runner{starting, old}, st, now)
+	if c.HeldCPUs != 2.5 || c.UsedMemMB != 2*4096 {
+		t.Fatalf("after ten runners: %+v", c)
 	}
 	// Without its use, a runner counts as before.
 	st.Uses = nil

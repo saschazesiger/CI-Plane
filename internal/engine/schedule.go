@@ -4,9 +4,11 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/saschazesiger/CI-Plane/internal/model"
+	"github.com/saschazesiger/CI-Plane/internal/provider"
 	"github.com/saschazesiger/CI-Plane/internal/store"
 )
 
@@ -31,6 +33,8 @@ type Capacity struct {
 	AvailMemMB int `json:"availMemMb"`
 	HeldMemMB  int `json:"heldMemMb"`
 	Runners    int `json:"runners"`
+
+	past []provider.Use // runners that ended on the worker, see expect
 }
 
 // FreeCPUs is what a new runner would find.
@@ -71,12 +75,13 @@ func (c Capacity) takeBack() Capacity {
 
 // hold adds a runner of size z that was just placed.
 func (c *Capacity) hold(z model.Size) {
-	c.HeldCPUs += z.CPUs
-	c.UsedCPUs += z.CPUs
-	c.UsedMemMB += z.MemMB
-	c.HeldMemMB += z.MemMB
+	n, mem := c.expect(z.CPUs, z.MemMB)
+	c.HeldCPUs += n
+	c.UsedCPUs += n
+	c.UsedMemMB += mem
+	c.HeldMemMB += mem
 	if c.AvailMemMB >= 0 {
-		c.AvailMemMB -= z.MemMB
+		c.AvailMemMB -= mem
 	}
 	c.Runners++
 }
@@ -131,9 +136,41 @@ func heldShare(set model.Settings, r model.Runner, now int64) float64 {
 	return 0
 }
 
-// memFloor is the share of the memory of its size that stays set aside for
-// a runner whose job turned out to use less, for it to grow into.
-const memFloor = 0.5
+const (
+	// minPast is how many runners must have ended on a worker before they
+	// tell what the next ones will need.
+	minPast = 10
+	// minExpect is the smallest share of its size a runner is expected to
+	// need, whatever the ones before it did.
+	minExpect = 0.5
+)
+
+// expect returns the CPUs and the memory a runner of a size will probably
+// need on this worker, going by the runners that ended there: how much jobs
+// use depends on the jobs, and on the server, as one with a slow line waits
+// for its downloads. It is never more than the size, and all of it as long
+// as too few runners ended.
+//
+// For the CPUs that is the average, as one job that needs more meets others
+// that need less and too little CPU only slows them down. For the memory it
+// is the average and the usual distance from it on top.
+func (c Capacity) expect(cpus float64, memMB int) (float64, int) {
+	n := float64(len(c.past))
+	if n < minPast {
+		return cpus, memMB
+	}
+	var cpu, mem, sq float64
+	for _, u := range c.past {
+		cpu += min(u.CPUsAvg, cpus)
+		m := float64(u.MemPeakMB)
+		mem += m
+		sq += m * m
+	}
+	mem /= n
+	mem += math.Sqrt(max(sq/n-mem*mem, 0))
+	size := float64(memMB)
+	return max(cpu/n, cpus*minExpect), int(min(max(mem, size*minExpect), size))
+}
 
 // CapacityOf returns the capacity of a worker: the CPU load and the
 // available memory st measured on it, and what the given runners set aside
@@ -147,6 +184,9 @@ func CapacityOf(set model.Settings, w model.Worker, runners []model.Runner, st W
 	if st.Connected {
 		c.BusyCPUs = st.BusyCPUs(w.CPUs)
 	}
+	if st.Uses != nil {
+		c.past = st.Past
+	}
 	var cur, avg float64 // CPUs in use by runners whose use is known
 	for _, r := range runners {
 		if r.WorkerID != w.ID || !r.Active() {
@@ -154,19 +194,21 @@ func CapacityOf(set model.Settings, w model.Worker, runners []model.Runner, st W
 		}
 		c.Runners++
 		share := heldShare(set, r, now)
+		cpus, memMB := c.expect(r.CPUs, r.MemMB)
 		use, known := st.Use(r.Name)
 		if !st.Connected || !known {
-			c.UsedMemMB += r.MemMB
-			c.HeldCPUs += r.CPUs * share
-			c.HeldMemMB += int(float64(r.MemMB) * share)
+			c.UsedMemMB += memMB
+			c.HeldCPUs += cpus * share
+			c.HeldMemMB += int(float64(memMB) * share)
 			continue
 		}
 		cur += use.CPUs
 		avg += use.CPUsAvg
-		c.HeldCPUs += max(r.CPUs*share-use.CPUsAvg, 0)
+		c.HeldCPUs += max(cpus*share-use.CPUsAvg, 0)
 		c.LentCPUs += max(use.CPUsAvg-r.CPUs, 0)
-		// Memory a job once needed it may need again.
-		mem := max(int(float64(r.MemMB)*max(share, memFloor)), use.MemPeakMB)
+		// A job that needs little so far may still grow, and memory it once
+		// needed it may need again.
+		mem := max(memMB, use.MemPeakMB)
 		c.UsedMemMB += mem
 		c.HeldMemMB += max(mem-use.MemMB, 0)
 	}

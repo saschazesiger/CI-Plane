@@ -77,7 +77,7 @@ function formHtml(s) {
   return '<form class="ds-stack ds-stack--page" id="settings-form" novalidate>' +
     '<section class="ds-card" aria-labelledby="sizes-title"><h2 class="ds-card__title" id="sizes-title">Sizes</h2>' +
       `<p class="ds-muted">There are two sizes. A job is standard unless its runs-on has the label <code>large</code>, like <code>runs-on: [self-hosted, ${esc(s.baseLabel)}, large]</code>. ` +
-        'On a worker, the size says how many CPUs must be free for the job to start and how much memory is set aside for it until its real need shows. Neither is a limit: a job may use every CPU nothing else wants, and more memory while the other jobs leave it room. On a pool, it picks the machine.</p>' +
+        'On a worker, the size says how many CPUs must be free for the job to start and how much memory must be there; what then stays set aside follows what jobs really need. Neither is a limit: a job may use every CPU nothing else wants, and more memory while the other jobs leave it room. On a pool, it picks the machine.</p>' +
       `<div class="ds-grid-2">${sizesHtml(s)}</div>` +
     '</section>' +
     '<section class="ds-card" aria-labelledby="runner-title"><h2 class="ds-card__title" id="runner-title">Runner</h2>' +

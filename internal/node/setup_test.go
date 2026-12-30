@@ -200,6 +200,15 @@ func TestUsageOfEachRunner(t *testing.T) {
 	if got := u.uses["b2"].CPUs; got != 1 {
 		t.Fatalf("second runner: %v", got)
 	}
+	// A runner that ends tells what the next will need, if it ran long enough.
+	if len(u.past) != 0 {
+		t.Fatalf("past: %+v", u.past)
+	}
+	u = u.next(line(" uses 150.00 a1:55000000:400"))
+	u = u.next(line(" uses 155.00"))
+	if len(u.past) != 1 || u.past[0].CPUsAvg != 1 || u.past[0].MemPeakMB != 900 {
+		t.Fatalf("past: %+v", u.past)
+	}
 	// A server without slices does not know, which is not the same as nothing.
 	if u = u.next(line("")); u.uses != nil {
 		t.Fatalf("without slices: %+v", u.uses)
