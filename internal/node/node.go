@@ -390,6 +390,8 @@ type usage struct {
 	sums  map[string]sum
 	past  []provider.Use // the runners that ended, oldest first
 	added bool           // the last line added to past
+	// other is how many CPUs everything but the runners uses, smoothed.
+	other float64
 }
 
 // sum adds up the time a runner was measured and the CPU time it used in it.
@@ -443,6 +445,16 @@ func (u usage) next(line string) usage {
 		}
 		out.uses[p[0]] = cur
 		out.sums[p[0]] = sum{u.sums[p[0]].sec + dt, u.sums[p[0]].cpu + (usec-before)/1e6}
+	}
+	if st, ok := parseStats(line); ok {
+		out.other = float64(st.CPUs) * st.CPUPct / 100
+		for _, use := range out.uses {
+			out.other -= use.CPUs
+		}
+		out.other = max(out.other, 0)
+		if u.uses != nil && dt > 0 && dt < 2*cpuWindow.Seconds() {
+			out.other = u.other + (1-math.Exp(-dt/cpuWindow.Seconds()))*(out.other-u.other)
+		}
 	}
 	for name, s := range u.sums {
 		if _, still := out.usec[name]; still || s.sec < pastMinSec {
@@ -525,7 +537,7 @@ func (m *Manager) stream(ctx context.Context, c *conn, t transport) bool {
 				if c.used.added {
 					m.savePast(c.worker().ID, c.used.past)
 				}
-				st.Uses, st.Past = c.used.uses, c.used.past
+				st.Uses, st.Past, st.OtherCPUs = c.used.uses, c.used.past, c.used.other
 				c.mu.Lock()
 				st.CPUAvgPct = smooth(c.status, st)
 				c.status = st

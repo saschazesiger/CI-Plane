@@ -198,6 +198,11 @@ func TestUsageOfEachRunner(t *testing.T) {
 	if got := u.uses["a1"]; got.CPUs != 0 || got.CPUsAvg < 1.5 || got.MemMB != 400 || got.MemPeakMB != 900 {
 		t.Fatalf("third line: %+v", got)
 	}
+	// The whole server uses 1 of its 8 CPUs. On the first line no runner was
+	// known yet, on the next two the runners explain all of it.
+	if u.other < 0.7 || u.other > 0.85 {
+		t.Fatalf("other: %v", u.other)
+	}
 	if got := u.uses["b2"].CPUs; got != 1 {
 		t.Fatalf("second runner: %v", got)
 	}

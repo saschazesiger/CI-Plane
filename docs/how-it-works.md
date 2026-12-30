@@ -142,11 +142,12 @@ that uses one CPU leaves the other seven to the next job.
 Where each job has a slice ([Memory](#-memory)), the worker also reports what each runner uses. Then nothing is
 counted twice, and one job cannot close a worker:
 
+- Busy CPUs are the average of each runner and of everything else on the server, added up. When a job ends, its CPUs are
+  free at once.
 - A new runner holds only what it does not use yet: one that holds 4 CPUs and already uses 3 of them takes 4, not 7.
 - Once ten runners ended on a worker, a new one holds what the latest ones (up to 60, remembered over a restart) needed
-  on average instead of all the
-  CPUs of its size, but at least half of them. Jobs that wait for downloads for most of a minute then do not keep an
-  idle server closed. To start, a job still needs the CPUs of its size free.
+  on average instead of all the CPUs of its size, but at least half of them. Jobs that wait for downloads for most of a
+  minute then do not keep an idle server closed. To start, a job still needs the CPUs of its size free.
 - A job may use far more CPUs than its size while nothing else wants them. The kernel shares CPUs evenly between jobs,
   so these **lent** CPUs are there for a new runner as soon as it asks. When no worker of any tier has the CPUs of the
   size idle, a job starts where they are lent:

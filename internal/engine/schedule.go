@@ -184,10 +184,16 @@ func CapacityOf(set model.Settings, w model.Worker, runners []model.Runner, st W
 	if st.Connected {
 		c.BusyCPUs = st.BusyCPUs(w.CPUs)
 	}
-	if st.Uses != nil {
+	if st.Connected && st.Uses != nil {
+		// Added up from its parts, a job that ended is gone at once, while
+		// the average of the whole server still shows it for a minute or two.
 		c.past = st.Past
+		c.BusyCPUs = st.OtherCPUs
+		for _, u := range st.Uses {
+			c.BusyCPUs += u.CPUsAvg
+		}
+		c.BusyCPUs = min(c.BusyCPUs, float64(w.CPUs))
 	}
-	var cur, avg float64 // CPUs in use by runners whose use is known
 	for _, r := range runners {
 		if r.WorkerID != w.ID || !r.Active() {
 			continue
@@ -202,8 +208,6 @@ func CapacityOf(set model.Settings, w model.Worker, runners []model.Runner, st W
 			c.HeldMemMB += int(float64(memMB) * share)
 			continue
 		}
-		cur += use.CPUs
-		avg += use.CPUsAvg
 		c.HeldCPUs += max(cpus*share-use.CPUsAvg, 0)
 		c.LentCPUs += max(use.CPUsAvg-r.CPUs, 0)
 		// A job that needs little so far may still grow, and memory it once
@@ -211,13 +215,6 @@ func CapacityOf(set model.Settings, w model.Worker, runners []model.Runner, st W
 		mem := max(memMB, use.MemPeakMB)
 		c.UsedMemMB += mem
 		c.HeldMemMB += max(mem-use.MemMB, 0)
-	}
-	if avg > 0 || cur > 0 {
-		// Jobs go up and down all the time and count with their average;
-		// for the rest of the server the higher value counts, as ever.
-		n := float64(w.CPUs)
-		other := max(n*st.CPUPct/100-cur, n*st.CPUAvgPct/100-avg, 0)
-		c.BusyCPUs = min(avg+other, n)
 	}
 	c.UsedCPUs = c.BusyCPUs + c.HeldCPUs
 	if st.Connected && st.At > 0 {

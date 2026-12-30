@@ -1272,7 +1272,7 @@ func TestRunnerCountsWithWhatItUses(t *testing.T) {
 	old := model.Runner{Name: "ci-plane-a-2", WorkerID: 1, State: model.RunnerBusy, BusyAt: now - 600_000, CPUs: 4, MemMB: 8192}
 	greedy := old
 	greedy.Name = "ci-plane-a-3"
-	st := engine.WorkerStatus{Connected: true, At: 1, CPUPct: 87.5, CPUAvgPct: 87.5, MemAvailMB: 50 * 1024, Uses: map[string]provider.Use{
+	st := engine.WorkerStatus{Connected: true, At: 1, CPUPct: 87.5, CPUAvgPct: 87.5, OtherCPUs: 1, MemAvailMB: 50 * 1024, Uses: map[string]provider.Use{
 		"ciplanea1": {CPUs: 3, CPUsAvg: 3, MemMB: 500, MemPeakMB: 500},
 		"ciplanea2": {CPUs: 1, CPUsAvg: 1, MemMB: 1000, MemPeakMB: 1000},
 		"ciplanea3": {CPUs: 9, CPUsAvg: 9, MemMB: 9000, MemPeakMB: 10000},
@@ -1289,6 +1289,12 @@ func TestRunnerCountsWithWhatItUses(t *testing.T) {
 	}
 	if want := 50*1024 - set.ReserveMemMB - (8192 - 500) - (8192 - 1000) - 1000; c.AvailMemMB != want {
 		t.Fatalf("available %d MB, want %d", c.AvailMemMB, want)
+	}
+	// When the greedy job ends, its CPUs are free at once, though the load of
+	// the whole server is still smoothed.
+	st.Uses = map[string]provider.Use{"ciplanea1": st.Uses["ciplanea1"], "ciplanea2": st.Uses["ciplanea2"]}
+	if c = engine.CapacityOf(set, w, []model.Runner{young, old}, st, now); c.BusyCPUs != 5 {
+		t.Fatalf("busy %v after a job ended, want 5", c.BusyCPUs)
 	}
 	// Once enough runners ended here, the next are expected to be like
 	// them: 1 and 5 CPUs, of which 4 count, are 2.5; 2 GB and 4 GB are 3 GB
