@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -34,6 +35,7 @@ type testServer struct {
 	exec       func(cmd string, stdin io.Reader, stdout, stderr io.Writer) int
 	cmds       []string
 	conns      []net.Conn
+	max        int // sessions at once on a connection, like MaxSessions; 0 = any
 }
 
 func newTestServer(t *testing.T, authorized ssh.PublicKey) *testServer {
@@ -123,16 +125,22 @@ func (s *testServer) serve(ln net.Listener) {
 				return
 			}
 			go ssh.DiscardRequests(reqs) // answers keepalives
+			var open atomic.Int32
 			for nch := range chans {
 				if nch.ChannelType() != "session" {
 					nch.Reject(ssh.UnknownChannelType, "no")
+					continue
+				}
+				if s.max > 0 && int(open.Load()) >= s.max {
+					nch.Reject(ssh.ConnectionFailed, "open failed")
 					continue
 				}
 				ch, creqs, err := nch.Accept()
 				if err != nil {
 					continue
 				}
-				go s.session(ch, creqs)
+				open.Add(1)
+				go func() { defer open.Add(-1); s.session(ch, creqs) }()
 			}
 		}()
 	}

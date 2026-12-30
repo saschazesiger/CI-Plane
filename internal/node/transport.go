@@ -43,9 +43,15 @@ func (local) close() error          { return nil }
 
 // sshConn is one SSH connection; every script runs in its own session.
 type sshConn struct {
-	c    *ssh.Client
-	gone chan struct{}
+	c     *ssh.Client
+	gone  chan struct{}
+	slots chan struct{} // one per session that is open
 }
+
+// maxSessions is how many scripts run at once on one connection; the others
+// wait their turn. An SSH server refuses more than its MaxSessions, 10 by
+// default, and a session that just ended may still count there.
+const maxSessions = 8
 
 const (
 	dialTimeout      = 10 * time.Second
@@ -82,7 +88,7 @@ func dialSSH(ctx context.Context, addr, user string, signer ssh.Signer, check ss
 		return nil, explainDial(addr, err)
 	}
 	_ = nc.SetDeadline(time.Time{})
-	t := &sshConn{c: ssh.NewClient(cc, chans, reqs), gone: make(chan struct{})}
+	t := &sshConn{c: ssh.NewClient(cc, chans, reqs), gone: make(chan struct{}), slots: make(chan struct{}, maxSessions)}
 	go func() { _ = t.c.Wait(); close(t.gone) }()
 	go t.keepalive()
 	return t, nil
@@ -116,9 +122,17 @@ func (t *sshConn) keepalive() {
 }
 
 func (t *sshConn) run(ctx context.Context, script string, stdin io.Reader, stdout, stderr io.Writer) error {
-	s, err := t.c.NewSession()
+	select {
+	case t.slots <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.gone:
+		return errLost
+	}
+	defer func() { <-t.slots }()
+	s, err := t.session(ctx)
 	if err != nil {
-		return fmt.Errorf("the SSH connection to the worker failed: %w", err)
+		return err
 	}
 	defer s.Close()
 	s.Stdin, s.Stdout, s.Stderr = stdin, stdout, stderr
@@ -135,7 +149,32 @@ func (t *sshConn) run(ctx context.Context, script string, stdin io.Reader, stdou
 		s.Close()
 		return ctx.Err()
 	case <-t.gone:
-		return errors.New("the SSH connection to the worker was lost")
+		return errLost
+	}
+}
+
+var errLost = errors.New("the SSH connection to the worker was lost")
+
+// session opens a session. A server that refuses one because too many are
+// open (it may allow fewer than maxSessions) is asked again for a while:
+// nothing of the script has run yet.
+func (t *sshConn) session(ctx context.Context) (*ssh.Session, error) {
+	for try := 1; ; try++ {
+		s, err := t.c.NewSession()
+		if err == nil {
+			return s, nil
+		}
+		var refused *ssh.OpenChannelError
+		if !errors.As(err, &refused) || try >= 40 {
+			return nil, fmt.Errorf("the SSH connection to the worker failed: %w", err)
+		}
+		select {
+		case <-time.After(250 * time.Millisecond):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-t.gone:
+			return nil, errLost
+		}
 	}
 }
 

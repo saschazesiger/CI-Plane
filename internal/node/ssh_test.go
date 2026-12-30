@@ -277,3 +277,29 @@ func TestExplainDialTimeoutOnTailscaleAddress(t *testing.T) {
 		t.Fatalf("public address: %q", msg)
 	}
 }
+
+// Many runners start and end at the same time on a busy worker. A server
+// allows only so many sessions on a connection: the others wait instead of
+// failing, also where it allows fewer than usual.
+func TestMoreScriptsThanSessions(t *testing.T) {
+	for _, limit := range []int{10, 3} {
+		m := newTestManager(t)
+		srv := newTestServer(t, m.signer.PublicKey())
+		srv.max = limit
+		srv.exec = func(string, io.Reader, io.Writer, io.Writer) int { time.Sleep(30 * time.Millisecond); return 0 }
+		c, err := dialSSH(context.Background(), srv.addr, "u", m.signer, ssh.InsecureIgnoreHostKey(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.close()
+		errs := make(chan error, 40)
+		for i := 0; i < cap(errs); i++ {
+			go func() { errs <- c.run(context.Background(), "x", nil, io.Discard, io.Discard) }()
+		}
+		for i := 0; i < cap(errs); i++ {
+			if err := <-errs; err != nil {
+				t.Fatalf("limit %d: %v", limit, err)
+			}
+		}
+	}
+}
