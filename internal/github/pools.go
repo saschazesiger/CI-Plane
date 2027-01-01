@@ -55,7 +55,7 @@ func PoolKinds() []provider.About {
 	hosted := about
 	hosted.Kind, hosted.Label, hosted.Name, hosted.Icon = KindGitHub, "GitHub-hosted runners", "GitHub", "cloud"
 	hosted.Summary = "Machines of GitHub. Uses the Actions minutes of the repository's owner."
-	hosted.Hint = "For large jobs, enter the label of a larger runner of your plan, if you have one."
+	hosted.Hint = "For large jobs, enter the name of a larger runner of your organisation, or leave the field empty so that they go elsewhere. ubuntu-latest has 2 CPUs in a private repository."
 	hosted.Docs = "https://docs.github.com/en/actions/reference/runners/github-hosted-runners"
 	hosted.Machine.Standard = "ubuntu-latest"
 	hosted.BillingToken = true

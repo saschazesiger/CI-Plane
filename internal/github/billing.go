@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -204,13 +205,15 @@ func (s *Service) enterpriseUsage(ctx context.Context, a model.Account, enterpri
 // includedUsed is how many of the minutes a plan includes the items of a
 // usage report used up: those of private repositories that GitHub
 // discounted instead of billing them, Windows minutes twice and macOS
-// minutes ten times, as GitHub counts them. Public repositories run free of
+// minutes ten times, as GitHub counts them, and those of larger runners by
+// their price: where a plan covers them, GitHub takes what they cost from
+// what the plan includes, and a minute of it is one of ubuntu-latest. Public repositories run free of
 // charge and use none; a repository the app cannot see counts as private.
 func (s *Service) includedUsed(ctx context.Context, a model.Account, owner string, items []usageItem) (float64, error) {
 	repos := map[string]float64{}
 	for _, it := range items {
 		if !it.minutes() || it.GrossAmount <= 0 || it.DiscountAmount <= 0 {
-			continue // billed in full, like larger runners: not of the included minutes
+			continue // billed in full: not of the included minutes
 		}
 		name := it.RepositoryName
 		if !strings.Contains(name, "/") {
@@ -222,6 +225,8 @@ func (s *Service) includedUsed(ctx context.Context, a model.Account, owner strin
 		}
 		weight := 1.0
 		switch sku := skuKey(it.SKU); {
+		case largerRunner.MatchString(sku) && it.Quantity > 0:
+			weight = it.GrossAmount / it.Quantity / linuxMinuteUSD
 		case strings.Contains(sku, "windows"):
 			weight = 2
 		case strings.Contains(sku, "macos"):
@@ -241,6 +246,14 @@ func (s *Service) includedUsed(ctx context.Context, a model.Account, owner strin
 	}
 	return used, nil
 }
+
+// largerRunner matches the SKU of a larger runner, like linux_4_core or
+// "Actions Linux 4-core": those of the standard ones do not name their cores.
+var largerRunner = regexp.MustCompile(`_[0-9]+[_-]core(_|$)`)
+
+// linuxMinuteUSD is GitHub's price of a minute on ubuntu-latest in a private
+// repository.
+const linuxMinuteUSD = 0.006
 
 // repoPublic reports whether a repository (owner/name) is public. One that
 // the app cannot see, or that has no name, is not.

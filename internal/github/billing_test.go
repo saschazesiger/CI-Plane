@@ -214,7 +214,8 @@ func TestIncludedMinutesOfThePlan(t *testing.T) {
 		linux("site", 25000, 0),
 		linux("secret", 10000, 0),
 		{Product: "actions", SKU: "Actions Windows", Quantity: 100, UnitType: "Minutes", GrossAmount: 1, DiscountAmount: 1, OrganizationName: "acme", RepositoryName: "secret"},
-		{Product: "actions", SKU: "Actions Linux 16-core", Quantity: 500, UnitType: "Minutes", GrossAmount: 21, NetAmount: 21, OrganizationName: "acme", RepositoryName: "secret"}, // billed: not included
+		{Product: "actions", SKU: "Actions Linux 16-core", Quantity: 500, UnitType: "Minutes", GrossAmount: 21, NetAmount: 21, OrganizationName: "acme", RepositoryName: "secret"},       // billed: not included
+		{Product: "actions", SKU: "Actions Linux 4-core", Quantity: 300, UnitType: "Minutes", GrossAmount: 3.6, DiscountAmount: 3.6, OrganizationName: "acme", RepositoryName: "secret"}, // covered: each counts as two
 		{Product: "actions", SKU: "Actions storage", Quantity: 900, UnitType: "GigabyteHours", GrossAmount: 3, DiscountAmount: 3, OrganizationName: "acme", RepositoryName: "relay"},
 	}
 	p := model.Pool{ID: 3, Name: "GitHub", Kind: KindGitHub, AccountID: 61, Repo: "acme/relay", BudgetKind: model.BudgetFree}
@@ -222,7 +223,7 @@ func TestIncludedMinutesOfThePlan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if u.Plan != "enterprise" || u.IncludedMin != 50000 || !near(u.IncludedUsedMin, 34000+10000+200) || u.Minutes != 34000 {
+	if u.Plan != "enterprise" || u.IncludedMin != 50000 || !near(u.IncludedUsedMin, 34000+10000+200+600) || u.Minutes != 34000 {
 		t.Fatalf("usage %+v", u)
 	}
 
@@ -244,7 +245,7 @@ func TestIncludedMinutesOfThePlan(t *testing.T) {
 	if len(u.Budgets) != 1 || u.Budgets[0].ID != "e1" || !u.Budgets[0].NoPaidUsage() || u.Budgets[0].UsedUp() {
 		t.Fatalf("budgets %+v", u.Budgets)
 	}
-	if !near(u.IncludedUsedMin, 44200+5000) || u.Minutes != 34000 {
+	if !near(u.IncludedUsedMin, 44800+5000) || u.Minutes != 34000 {
 		t.Fatalf("of the enterprise: %+v", u)
 	}
 

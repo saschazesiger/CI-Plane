@@ -399,8 +399,10 @@ stops a little early than late. Before GitHub has shown any minute of the relay 
 and the first hours of a new pool are not limited.
 
 **Only the included minutes** uses the minutes of the owner's plan and nothing else: the pool stops when they are
-used up ([below](#-the-included-minutes)), and in any case once GitHub bills the first cent. The minutes of larger
-runners are never included: such a pool stops at its first large job.
+used up ([below](#-the-included-minutes)), and in any case once GitHub bills the first cent. Where the
+plan covers [larger runners](https://docs.github.com/en/billing/reference/actions-runner-pricing) (GitHub Team and
+Enterprise Cloud), they use up the included minutes by their price: one minute with 4 CPUs counts as two. Where it does
+not, GitHub bills them, and the pool stops at its first large job.
 
 **The budgets set on GitHub** follows the budgets of the organisation (*Settings → Billing and licensing → Budgets and
 alerts*): those of the organisation, its enterprise and the relay repository that stop usage when used up, for all of
@@ -427,7 +429,7 @@ GitHub's API does not say how many minutes a plan includes or how many are left,
   for *Pro* and *Team*, 50,000 for *Enterprise*. For a plan CI-Plane does not know, or a contract with other numbers,
   the pool shows no such limit and stops when GitHub bills the first cent or a budget is used up.
 - **How many are used**: the minutes of all **private** repositories that GitHub did not bill, Windows minutes
-  twice and macOS minutes ten times. Public repositories run free of charge and use none; a repository the app
+  twice, macOS minutes ten times and those of larger runners by their price. Public repositories run free of charge and use none; a repository the app
   cannot see counts as private. With an enterprise entered in the pool these are the repositories of the whole
   enterprise, whose organisations share the minutes; without, those of the owner.
 - The minutes of the pool that GitHub does not show yet are added, as CI-Plane counted them.
