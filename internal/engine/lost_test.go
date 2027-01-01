@@ -263,3 +263,28 @@ func TestStartsThatSayNothingAboutTheWorker(t *testing.T) {
 		t.Fatalf("after the restart: %s %q", j.State, j.Reason)
 	}
 }
+
+// A restart connects to every worker anew: that is no interruption. One that
+// stays away is shown as unreachable, and gets no jobs from the first moment.
+func TestConnectingAfterARestartIsNoOutage(t *testing.T) {
+	r := newRig(t)
+	w := r.worker("alpha", 1)
+	r.pass(2)
+	r.world.Disconnect(w.ID)
+	r.boot()
+	id := r.queue("acme/api", 1000)
+	r.pass(2)
+	if x := r.workerRow(w.ID); x.State != model.WorkerOnline || r.job(id).State != model.JobQueued {
+		t.Fatalf("just started: worker %s, job %s", x.State, r.job(id).State)
+	}
+	r.advance(6)
+	r.pass(2)
+	if x := r.workerRow(w.ID); x.State != model.WorkerUnreachable {
+		t.Fatalf("after a while: %s", x.State)
+	}
+	r.world.Connect(w.ID)
+	r.pass(2)
+	if x := r.workerRow(w.ID); x.State != model.WorkerOnline || r.job(id).State != model.JobAssigned {
+		t.Fatalf("back: worker %s, job %s", x.State, r.job(id).State)
+	}
+}

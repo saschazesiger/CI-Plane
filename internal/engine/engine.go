@@ -45,6 +45,9 @@ const (
 	// starting on it is given up, and before a job that failed on it counts
 	// as lost with it. Shorter interruptions are a network that blinks.
 	downGrace = 30 * time.Second
+	// connectGrace is how long a worker may be away before it is shown as
+	// unreachable: a restart of CI-Plane connects to all of them anew.
+	connectGrace = 5 * time.Second
 	// verdictAfter is how long a worker may stay away before a job that
 	// GitHub failed meanwhile counts as lost with it. A worker that returns
 	// earlier can say whether the runner had finished normally.

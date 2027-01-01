@@ -141,6 +141,9 @@ func (e *Engine) workerStates(ctx context.Context, s *snapshot) bool {
 		switch {
 		case !st.Connected && w.LastSeenAt == 0:
 			state, reason = model.WorkerSetup, st.Error
+		case !st.Connected && w.State == model.WorkerOnline && !e.down(w.ID, connectGrace):
+			// CI-Plane has just started, or the connection blinks: nothing to
+			// report yet. Such a worker gets no jobs all the same (available).
 		case !st.Connected:
 			state, reason = model.WorkerUnreachable, st.Error
 		case w.Failures >= s.set.FailureThreshold:

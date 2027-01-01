@@ -795,15 +795,16 @@ func TestWorkerLostDuringAJob(t *testing.T) {
 		t.Fatalf("job: %s", j.State)
 	}
 	r.world.Disconnect(a.ID)
-	r.pass(2)
-	if st := r.workerRow(a.ID).State; st != model.WorkerUnreachable {
-		t.Fatalf("alpha: %s", st)
-	}
 	// New jobs go elsewhere at once.
 	id2 := r.queue("acme/api", 1)
 	r.pass(2)
 	if w := r.runner(r.job(id2).RunnerID).WorkerID; w != b.ID {
 		t.Fatalf("new job on worker %d", w)
+	}
+	r.advance(6)
+	r.pass(1)
+	if st := r.workerRow(a.ID).State; st != model.WorkerUnreachable {
+		t.Fatalf("alpha: %s", st)
 	}
 	// The running job ends on GitHub (it keeps running or GitHub fails it).
 	r.run(10)
