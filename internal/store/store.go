@@ -48,7 +48,8 @@ CREATE TABLE IF NOT EXISTS workers (
   cpus INTEGER NOT NULL DEFAULT 0, mem_mb INTEGER NOT NULL DEFAULT 0, disk_mb INTEGER NOT NULL DEFAULT 0,
   docker TEXT NOT NULL DEFAULT '', failures INTEGER NOT NULL DEFAULT 0,
   last_seen_at INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL,
-  cpu_priority TEXT NOT NULL DEFAULT 'normal'
+  cpu_priority TEXT NOT NULL DEFAULT 'normal',
+  cache_mb INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS jobs (
   id INTEGER PRIMARY KEY, run_id INTEGER NOT NULL DEFAULT 0, account_id INTEGER NOT NULL, repo_id INTEGER NOT NULL,
@@ -122,6 +123,7 @@ func Open(dir string) (*Store, error) {
 	// leaves an existing table as it is.
 	for _, c := range []struct{ table, column, def string }{
 		{"workers", "cpu_priority", "TEXT NOT NULL DEFAULT 'normal'"},
+		{"workers", "cache_mb", "INTEGER NOT NULL DEFAULT 0"},
 		{"jobs", "run_attempt", "INTEGER NOT NULL DEFAULT 0"},
 		{"jobs", "rerun", "TEXT NOT NULL DEFAULT ''"},
 		{"pools", "account_id", "INTEGER NOT NULL DEFAULT 0"},
@@ -541,12 +543,12 @@ func (t *Tx) RunnerRepos(accountID int64) ([]model.Repo, error) {
 // --- workers ---------------------------------------------------------------
 
 const workerCols = `id, name, host, port, user, host_key, tier, position, enabled, draining, state, state_reason,
- cpus, mem_mb, disk_mb, docker, failures, last_seen_at, created_at, cpu_priority`
+ cpus, mem_mb, disk_mb, docker, failures, last_seen_at, created_at, cpu_priority, cache_mb`
 
 func scanWorker(r interface{ Scan(...any) error }) (model.Worker, error) {
 	var w model.Worker
 	err := r.Scan(&w.ID, &w.Name, &w.Host, &w.Port, &w.User, &w.HostKey, &w.Tier, &w.Position, &w.Enabled, &w.Draining,
-		&w.State, &w.StateReason, &w.CPUs, &w.MemMB, &w.DiskMB, &w.Docker, &w.Failures, &w.LastSeenAt, &w.CreatedAt, &w.CPUPriority)
+		&w.State, &w.StateReason, &w.CPUs, &w.MemMB, &w.DiskMB, &w.Docker, &w.Failures, &w.LastSeenAt, &w.CreatedAt, &w.CPUPriority, &w.CacheMB)
 	return w, err
 }
 
@@ -562,9 +564,9 @@ func (t *Tx) AddWorker(w model.Worker) (model.Worker, error) {
 		w.CPUPriority = model.PriorityNormal
 	}
 	res, err := t.q.Exec(`INSERT INTO workers(name, host, port, user, host_key, tier, position, enabled, draining, state, state_reason,
-	  cpus, mem_mb, disk_mb, docker, failures, last_seen_at, created_at, cpu_priority) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	  cpus, mem_mb, disk_mb, docker, failures, last_seen_at, created_at, cpu_priority, cache_mb) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		w.Name, w.Host, w.Port, w.User, w.HostKey, w.Tier, w.Position, b2i(w.Enabled), b2i(w.Draining), w.State, w.StateReason,
-		w.CPUs, w.MemMB, w.DiskMB, w.Docker, w.Failures, w.LastSeenAt, w.CreatedAt, w.CPUPriority)
+		w.CPUs, w.MemMB, w.DiskMB, w.Docker, w.Failures, w.LastSeenAt, w.CreatedAt, w.CPUPriority, w.CacheMB)
 	if err != nil {
 		return w, err
 	}
@@ -575,9 +577,9 @@ func (t *Tx) AddWorker(w model.Worker) (model.Worker, error) {
 // SaveWorker stores every field of a worker.
 func (t *Tx) SaveWorker(w model.Worker) error {
 	_, err := t.q.Exec(`UPDATE workers SET name=?, host=?, port=?, user=?, host_key=?, tier=?, position=?, enabled=?, draining=?,
-	  state=?, state_reason=?, cpus=?, mem_mb=?, disk_mb=?, docker=?, failures=?, last_seen_at=?, cpu_priority=? WHERE id=?`,
+	  state=?, state_reason=?, cpus=?, mem_mb=?, disk_mb=?, docker=?, failures=?, last_seen_at=?, cpu_priority=?, cache_mb=? WHERE id=?`,
 		w.Name, w.Host, w.Port, w.User, w.HostKey, w.Tier, w.Position, b2i(w.Enabled), b2i(w.Draining), w.State, w.StateReason,
-		w.CPUs, w.MemMB, w.DiskMB, w.Docker, w.Failures, w.LastSeenAt, w.CPUPriority, w.ID)
+		w.CPUs, w.MemMB, w.DiskMB, w.Docker, w.Failures, w.LastSeenAt, w.CPUPriority, w.CacheMB, w.ID)
 	return err
 }
 

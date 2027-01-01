@@ -346,7 +346,6 @@ var numFields = []numField{
 	{"cpuSettleSec", func(s *model.Settings) int { return s.CPUSettleSec }, 0, 3600, 1, "seconds"},
 	{"reserveMemMb", func(s *model.Settings) int { return s.ReserveMemMB }, 0, 64 * 1024, 1024, "GB"},
 	{"minDiskFreeMb", func(s *model.Settings) int { return s.MinDiskFreeMB }, 1000, 10_000_000, 1000, "GB"},
-	{"mirrorCapMb", func(s *model.Settings) int { return s.MirrorCapMB }, 1000, 10_000_000, 1000, "GB"},
 	{"startTimeoutSec", func(s *model.Settings) int { return s.StartTimeoutSec }, 30, 1800, 1, "seconds"},
 	{"idleTimeoutSec", func(s *model.Settings) int { return s.IdleTimeoutSec }, 60, 24 * 3600, 60, "minutes"},
 	{"spareGraceSec", func(s *model.Settings) int { return s.SpareGraceSec }, 10, 3600, 1, "seconds"},

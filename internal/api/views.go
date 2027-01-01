@@ -11,6 +11,7 @@ import (
 
 	"github.com/saschazesiger/CI-Plane/internal/engine"
 	"github.com/saschazesiger/CI-Plane/internal/model"
+	"github.com/saschazesiger/CI-Plane/internal/provider"
 	"github.com/saschazesiger/CI-Plane/internal/store"
 )
 
@@ -26,11 +27,13 @@ type live struct {
 	MemTotalMB int     `json:"memTotalMb"`
 	DiskFreeMB int     `json:"diskFreeMb"`
 	DiskMB     int     `json:"diskMb"`
+	// Cache is what the worker keeps for later jobs; null = not known yet.
+	Cache *provider.CacheUse `json:"cache"`
 }
 
 func liveOf(st engine.WorkerStatus) live {
 	return live{Connected: st.Connected, Error: st.Error, At: st.At, Load1: st.Load1, CPUPct: st.CPUPct, CPUAvgPct: st.CPUAvgPct,
-		MemAvailMB: st.MemAvailMB, MemTotalMB: st.MemTotalMB, DiskFreeMB: st.DiskFreeMB, DiskMB: st.DiskMB}
+		MemAvailMB: st.MemAvailMB, MemTotalMB: st.MemTotalMB, DiskFreeMB: st.DiskFreeMB, DiskMB: st.DiskMB, Cache: st.Cache}
 }
 
 // workerView is a worker with what the interface shows next to it.

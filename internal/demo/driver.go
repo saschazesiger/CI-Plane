@@ -8,6 +8,7 @@ import (
 
 	"github.com/saschazesiger/CI-Plane/internal/engine"
 	"github.com/saschazesiger/CI-Plane/internal/model"
+	"github.com/saschazesiger/CI-Plane/internal/provider"
 	"github.com/saschazesiger/CI-Plane/internal/store"
 )
 
@@ -16,6 +17,7 @@ import (
 type hostState struct {
 	cpus, memMB, diskMB int
 	other               float64 // share of the CPUs that something else on the server uses, at its peak
+	cacheMB             int     // as set in the worker
 	diskUsed            int     // MB used by images, caches and the mirror
 	phase               float64
 	downUntil           time.Time
@@ -60,8 +62,13 @@ func (h *hostState) status(runners []model.Runner, set model.Settings) engine.Wo
 	if free < 0 {
 		free = 0
 	}
+	limit := (model.Worker{CacheMB: h.cacheMB, DiskMB: h.diskMB}).CacheLimitMB()
+	cache := &provider.CacheUse{LimitMB: limit, UsedMB: min(limit, 3400+int(2600*h.phase)), Hits: 148, Misses: 21, HitMB: 31_400, MissMB: 4_100}
+	if limit == 0 {
+		cache = &provider.CacheUse{}
+	}
 	return engine.WorkerStatus{
-		Connected: true, At: now.UnixMilli(), Load1: round1(cpu*busy + 0.2 + wave*0.3), CPUPct: round1(cpuPct), CPUAvgPct: round1(cpuPct),
+		Cache: cache, Connected: true, At: now.UnixMilli(), Load1: round1(cpu*busy + 0.2 + wave*0.3), CPUPct: round1(cpuPct), CPUAvgPct: round1(cpuPct),
 		MemTotalMB: h.memMB, MemAvailMB: max(h.memMB-used, 256), DiskMB: h.diskMB, DiskFreeMB: free,
 	}
 }
@@ -193,6 +200,7 @@ func (d *Demo) updateLive() {
 				mine = append(mine, r)
 			}
 		}
+		h.cacheMB = w.CacheMB
 		d.World.SetStatus(w.ID, h.status(mine, set))
 	}
 }

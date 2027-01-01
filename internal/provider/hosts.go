@@ -61,6 +61,9 @@ type RunnerSpec struct {
 	// never limited: a job may use every CPU nobody else wants, and the
 	// priority decides who gets it when the CPUs are contended.
 	CPUPriority string
+	// NoCache: the worker keeps nothing for later jobs, so the runner gets
+	// neither the job cache nor the registry mirror.
+	NoCache bool
 	// On a pool: its id, and the machine the runner runs on.
 	Pool    int64
 	Machine string
@@ -106,6 +109,22 @@ type Status struct {
 	OtherCPUs float64
 	// Past is the MemPeakMB of the latest runners that ended.
 	Past []Use
+	// Cache is what the server keeps for later jobs; nil = not known yet.
+	Cache *CacheUse
+}
+
+// CacheUse is the cache of a worker: what it holds, and what the jobs of the
+// last 24 hours got from it (hits) and from GitHub (misses).
+type CacheUse struct {
+	UsedMB  int `json:"usedMb"`
+	LimitMB int `json:"limitMb"`
+	Hits    int `json:"hits"`
+	Misses  int `json:"misses"`
+	HitMB   int `json:"hitMb"`
+	MissMB  int `json:"missMb"`
+	// Problem says why there is none although there should be, for the
+	// person in front of the interface.
+	Problem string `json:"problem,omitempty"`
 }
 
 // Use is what one runner really uses, its containers and everything they

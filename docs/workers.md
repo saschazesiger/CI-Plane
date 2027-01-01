@@ -40,7 +40,7 @@ A worker does not have to be a server of its own. See [CPU priority](#-cpu-prior
    `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the server. Give it a name (unique, up to 40 characters) and
    a tier, and choose **Add worker**.
 4. **Preparation** runs by itself: check Docker, pull the runner, Docker-in-Docker and mirror images, copy the runner
-   tools into a shared volume, start the registry mirror, run a test container. The page turns green when the
+   tools into a shared volume, start the [caches](#-cache), run a test container. The page turns green when the
    worker is online. If a step fails, the page shows it with **Try again**.
 
 A server that gets more (or fewer) CPUs, memory or disk later needs nothing: it reports them with its live values,
@@ -110,7 +110,7 @@ worker raises no alerts.
 ## 🧹 Clean up
 
 **Clean up** in a worker's side sheet runs the janitor at once: refresh the images once a day, remove superseded
-images and runner tool volumes, empty the registry mirror if it is past its cap, make sure the mirror runs. It
+images and runner tool volumes, keep the [cache](#-cache) inside its limit and make sure it runs. It
 reports what it freed. The janitor runs by itself every ten minutes, and every five minutes while the disk is low
 ([Reliability](reliability.md#-the-janitor)).
 
@@ -124,12 +124,35 @@ job, and whenever a container shows up that no runner of this installation belon
 2. **Remove …** in its side sheet. CI-Plane forgets the worker and shows the remove command.
 3. Run the remove command on the server as root. It:
    - removes every container, network and volume with a `ci-plane.runner` or `ci-plane.role` label (runners, the
-     registry mirror, the runner tools),
+     caches, the runner tools),
    - ends the processes of the user `ci-plane` and deletes the user with its home directory and key,
    - prints what it did. Docker and its images stay installed; remove them yourself if you no longer need them.
 
 The remove command does not tell installations apart. If two installations of CI-Plane share the server, it removes
 the runners and the user of both.
+
+## 📦 Cache
+
+Every job starts on an empty disk, so without a cache it downloads its dependencies again each time. A worker keeps
+them: what `actions/cache` and the caches of `setup-node`, `setup-go` and the like restore, build layers with
+`type=gha`, and images of Docker Hub. Nothing changes in a workflow: the first job downloads, the next ones on the same
+worker read from its disk.
+
+**Edit** in a worker's side sheet sets how much it may hold:
+
+| Cache | |
+|---|---|
+| **Automatic** (the default) | a tenth of the disk, at least 5 and at most 50 GB |
+| **Choose the size** | from 2 GB |
+| **Off** | every job downloads everything itself; what was kept is removed |
+
+There is nothing else to look after. What was used longest ago goes first, and the cache gives way when the disk fills
+up, before the worker would stop taking jobs. A change takes effect at once. The side sheet shows how full the cache is
+and how much did not have to be downloaded in the last 24 hours.
+
+GitHub still decides what a job may read, by repository and branch, and its limits (10 GB per repository) still apply:
+the worker only keeps copies ([how it works](how-it-works.md#-the-cache-of-a-worker)). If the cache fails, jobs
+download from GitHub.
 
 ## 🎚️ CPU priority
 

@@ -46,7 +46,7 @@ versions (`size-s`, `size-m` for standard, `size-l`, `size-xl` for large, by def
 |---|---|---|
 | Runner image | `ghcr.io/saschazesiger/ci-plane-runner:latest` | The image of the runner container ([what it holds](github.md#-differences-to-ubuntu-latest)); your own must be built on it or on `ghcr.io/actions/actions-runner` ([GitHub](github.md#-your-own-runner-image)). |
 | Docker image (advanced) | `docker:dind` | The Docker daemon each job gets for itself. |
-| Registry mirror image (advanced) | `registry:2` | The pull-through cache for Docker Hub on every worker. |
+| Registry mirror image (advanced) | `registry:2` | The pull-through cache for Docker Hub on every worker. How much it may hold is part of the [cache of each worker](workers.md#-cache). |
 | Label of CI-Plane (advanced) | `ci-plane` | The label in `runs-on` that sends a job to CI-Plane. Change it only together with your workflows. |
 
 **Capacity and disk**
@@ -57,7 +57,6 @@ versions (`size-s`, `size-m` for standard, `size-l`, `size-xl` for large, by def
 | A new runner holds its CPUs for | 120 seconds | 0 to 3600 s | After its job began. A runner that has just started causes no load yet, so the free CPUs of its size stay taken until its job begins and are then let go evenly over this time; afterwards only its real load counts. Raise it if jobs take long to reach their full load. |
 | Memory kept on top | 1 GB | 0 to 64 GB | Memory kept for the system in addition. |
 | Least free disk | 15 GB | 1 to 10 000 GB | Below this, a worker is *disk-full* and takes no jobs. |
-| Registry mirror at most | 20 GB | 1 to 10 000 GB | When the mirror is larger, the janitor empties it. |
 
 **Timeouts and limits**
 

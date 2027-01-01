@@ -87,7 +87,7 @@ Each account or organisation gets an app of its own; add more later under **Repo
 3. **Check and add.** CI-Plane shows the system, CPUs, memory, disk and the SSH host key. Compare the key with
    `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the server, give the worker a name and a tier, and choose
    **Add worker**.
-4. CI-Plane prepares the worker: pulls the runner, Docker-in-Docker and registry images, starts the registry mirror
+4. CI-Plane prepares the worker: pulls the runner, Docker-in-Docker and registry images, starts the caches
    and runs a test container. This takes a minute or two. The step turns green with **… is ready**.
 
 > The demo in the screenshots shows a shortened stand-in for the setup command. Yours is longer and starts with

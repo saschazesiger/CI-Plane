@@ -58,12 +58,18 @@ Two tests in `internal/node` need Docker and are skipped unless switched on:
 # Starts and removes real runners on the local Docker daemon and asserts that nothing is left.
 CI_PLANE_DOCKER_TEST=1 go test -run 'TestDocker|TestJanitor' -v ./internal/node/
 
+# The same with a runner image that is not published yet: push it to a registry Docker can reach, and name it.
+#   docker build -f runner/Dockerfile -t localhost:5000/runner:dev . && docker push localhost:5000/runner:dev
+CI_PLANE_TEST_RUNNER_IMAGE=localhost:5000/runner:dev CI_PLANE_DOCKER_TEST=1 go test -run 'TestDocker|TestJanitor' -v ./internal/node/
+
 # Pastes the setup command into clean privileged Ubuntu 24.04 and Debian 13 containers with sshd,
 # installs Docker from get.docker.com, connects over SSH like CI-Plane does, then runs the remove command.
 CI_PLANE_SETUP_TEST=1 go test -run TestSetupOnFreshServer -v ./internal/node/
 ```
 
-Both pull images and need internet; the setup test takes several minutes.
+The tests share the names of a real worker (the caches, the runner tools): do not run them on a server that is one.
+
+All pull images and need internet; the setup test takes several minutes.
 
 The interface has no build step. Before a change to `web/`, check it against Z-Dash's rules and check that
 the vendored copy is untouched (needs Node for the first command):

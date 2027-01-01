@@ -55,6 +55,7 @@ type Manager struct {
 	every        time.Duration // between two lines of live values
 	staleAfter   time.Duration // no line for this long: reconnect
 	janitorEvery time.Duration
+	cacheEvery   time.Duration
 
 	kick chan struct{}
 
@@ -72,8 +73,11 @@ type conn struct {
 	done   chan struct{}
 	wake   chan struct{}
 	used   usage // only for stream; outlives a lost connection
+	// cacheWake tells cacheLoop that the settings of the cache changed.
+	cacheWake chan struct{}
 
 	mu     sync.Mutex
+	cache  *provider.CacheUse
 	t      transport // nil while disconnected
 	status engine.WorkerStatus
 }
@@ -85,7 +89,7 @@ func New(st *store.Store, box *secret.Box, logf func(string, ...any)) (*Manager,
 	}
 	m := &Manager{
 		st: st, box: box, logf: logf,
-		every: 5 * time.Second, staleAfter: 15 * time.Second, janitorEvery: 10 * time.Minute,
+		every: 5 * time.Second, staleAfter: 15 * time.Second, janitorEvery: 10 * time.Minute, cacheEvery: time.Minute,
 		kick: make(chan struct{}, 1), conns: map[int64]*conn{}, jan: map[int64]*janitor{},
 		set: model.DefaultSettings(),
 	}
@@ -199,8 +203,15 @@ func (m *Manager) reload() {
 		if c, ok := m.conns[w.ID]; ok {
 			if sameAddr(c.w, w) {
 				c.mu.Lock()
+				resized := c.w.CacheMB != w.CacheMB
 				c.w = w
 				c.mu.Unlock()
+				if resized {
+					select {
+					case c.cacheWake <- struct{}{}:
+					default:
+					}
+				}
 				continue
 			}
 			c.cancel() // its goroutine ends by itself; a new one takes over
@@ -224,10 +235,11 @@ func sameAddr(a, b model.Worker) bool {
 
 func (m *Manager) connect(w model.Worker) *conn {
 	ctx, cancel := context.WithCancel(m.ctx)
-	c := &conn{w: w, cancel: cancel, done: make(chan struct{}), wake: make(chan struct{}, 1),
+	c := &conn{w: w, cancel: cancel, done: make(chan struct{}), wake: make(chan struct{}, 1), cacheWake: make(chan struct{}, 1),
 		status: engine.WorkerStatus{Error: "Connecting"}}
 	go m.keep(ctx, c)
 	go m.janitorLoop(ctx, c)
+	go m.cacheLoop(ctx, c)
 	return c
 }
 
@@ -314,7 +326,9 @@ func (m *Manager) Status(workerID int64) engine.WorkerStatus {
 func (c *conn) Status() engine.WorkerStatus {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.status
+	st := c.status
+	st.Cache = c.cache
+	return st
 }
 
 // --- live values -------------------------------------------------------------

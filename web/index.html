@@ -113,6 +113,18 @@
       <select class="ds-input" id="worker-priority" name="cpuPriority" aria-describedby="worker-priority-hint"></select>
       <small class="ds-field__hint" id="worker-priority-hint"></small>
     </div>
+    <div class="ds-field">
+      <label class="ds-field__label" for="worker-cache">Cache</label>
+      <select class="ds-input" id="worker-cache" name="cache" aria-describedby="worker-cache-hint"></select>
+      <small class="ds-field__hint" id="worker-cache-hint">Dependencies, build results and images of Docker Hub that jobs downloaded stay on this server, so the next job has them at once. What was used longest ago goes first, and the cache shrinks by itself when the disk fills up.</small>
+    </div>
+    <div class="ds-field" id="worker-cache-size-field" hidden>
+      <label class="ds-field__label" for="worker-cache-size">Cache at most</label>
+      <div class="ds-input-group">
+        <input class="ds-input" id="worker-cache-size" name="cacheMb" type="number" inputmode="decimal" min="2" step="1">
+        <span class="ds-input-group__suffix" aria-hidden="true">GB</span>
+      </div>
+    </div>
     <div class="ds-dialog__actions">
       <button class="ds-btn ds-btn--text" type="button" data-ds-close>Cancel</button>
       <button class="ds-btn ds-btn--filled" type="submit"><span class="ds-btn__faces">

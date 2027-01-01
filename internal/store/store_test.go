@@ -210,8 +210,10 @@ func TestOpenUpgradesAnOlderDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Back to the table as it was before the column existed.
-	if _, err := st.db.Exec(`ALTER TABLE workers DROP COLUMN cpu_priority`); err != nil {
-		t.Fatal(err)
+	for _, c := range []string{"cpu_priority", "cache_mb"} {
+		if _, err := st.db.Exec(`ALTER TABLE workers DROP COLUMN ` + c); err != nil {
+			t.Fatal(err)
+		}
 	}
 	st.Close()
 	for i := 0; i < 2; i++ { // the second time there is nothing to add
@@ -222,6 +224,9 @@ func TestOpenUpgradesAnOlderDatabase(t *testing.T) {
 			got, err := tx.Worker(w.ID)
 			if err == nil && got.CPUPriority != model.PriorityNormal {
 				t.Fatalf("priority after the upgrade: %q", got.CPUPriority)
+			}
+			if err == nil && got.CacheMB != 0 {
+				t.Fatalf("size of the cache after the upgrade: %d", got.CacheMB)
 			}
 			return err
 		}); err != nil {

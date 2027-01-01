@@ -108,6 +108,7 @@ Into a sandbox on Depot it goes as a variable of that script, which neither the 
 | `…-dind` | **yes** | a Docker daemon needs it to create namespaces, cgroups and networks |
 | `…-runner` | no | but it has the inner daemon's socket, so it can start privileged containers there |
 | `ci-plane-mirror` | no | the registry mirror |
+| `ci-plane-cache-…` | no | the job cache: no capabilities, read-only but for its volume, not root |
 
 A privileged container has all capabilities and the host's devices. Code that controls it can load kernel modules,
 mount the host's disks and leave the container. That is why the trust model above is not optional.
@@ -130,7 +131,8 @@ Where the slices are used, CI-Plane starts one more kind of privileged container
 for about a second, sharing the host's process namespace, to run `systemctl` on the server. Once per job it sets the
 job's cgroup (`MemoryMax`, `MemoryLow`, `MemorySwapMax`) and once it stops it; `ciplane.slice` (`CPUWeight`,
 `MemoryMax`) only when its cgroup does not show these values yet (the first time, after a reboot, and when the priority
-or the memory of the worker changed). It runs fixed commands with no input from a job. It needs
+or the memory of the worker changed), and the [limits for watched files](how-it-works.md#-the-cache-of-a-worker) only when
+they are too low. It runs fixed commands with no input from a job. It needs
 no right the SSH user does not already have through Docker.
 
 Disk is not limited per job. A worker under the free-disk threshold takes no jobs until space is back.

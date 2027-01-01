@@ -38,7 +38,10 @@ func dockerTest(t *testing.T) (*Manager, model.Settings) {
 	}
 	m := newTestManager(t)
 	set := model.DefaultSettings()
-	set.MirrorCapMB = 1 << 20
+	// An image that is not published yet, in a registry Docker can reach.
+	if img := os.Getenv("CI_PLANE_TEST_RUNNER_IMAGE"); img != "" {
+		set.RunnerImage = img
+	}
 	if err := m.st.Tx(func(tx *store.Tx) error { return tx.SaveSettings(set) }); err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +61,11 @@ func dockerTest(t *testing.T) (*Manager, model.Settings) {
 		// What Prepare and Start share per worker; on a real worker it stays.
 		exec.Command("docker", "rm", "-f", mirrorName).Run()
 		exec.Command("systemctl", "revert", cgroupSlice).Run() // the priority of the slice
-		exec.Command("docker", "volume", "rm", mirrorName).Run()
+		caches, _ := exec.Command("docker", "ps", "-aq", "--filter", "label="+cacheRole).Output()
+		for _, c := range strings.Fields(string(caches)) {
+			exec.Command("docker", "rm", "-f", c).Run()
+		}
+		exec.Command("docker", "volume", "rm", mirrorName, cacheVolume).Run()
 		vols, _ := exec.Command("docker", "volume", "ls", "-q", "--filter", "label="+labelRole+"=externals").Output()
 		for _, v := range strings.Fields(string(vols)) {
 			exec.Command("docker", "volume", "rm", v).Run()
@@ -169,7 +176,7 @@ func TestDockerRecipe(t *testing.T) {
 			out := exec1(`mkdir -p /home/runner/_work/repo && echo from-the-runner > /home/runner/_work/repo/f &&
 				docker run --rm -v /home/runner/_work:/__w -v /home/runner/externals:/__e:ro alpine:3.22 sh -c 'cat /__w/repo/f; ls /__e; echo w > /__w/repo/g' &&
 				cat /home/runner/_work/repo/g`)
-			if !strings.Contains(out, "from-the-runner") || !strings.Contains(out, "node20") || !strings.HasSuffix(strings.TrimSpace(out), "w") {
+			if !strings.Contains(out, "from-the-runner") || !strings.Contains(out, "node2") || !strings.HasSuffix(strings.TrimSpace(out), "w") {
 				t.Fatalf("shared paths: %s", out)
 			}
 			// A service container's port answers on localhost of the runner.
@@ -351,13 +358,9 @@ func TestDockerRecipe(t *testing.T) {
 			defer exec.Command("sh", "-c", "systemctl stop "+u+"; systemctl revert "+u).Run()
 		}
 		exec.Command("touch", "-d", "-20 minutes", "/run/systemd/system.control/ciplane-ciplanetestold.slice.d").Run()
-		small := set
-		small.MirrorCapMB = 1
-		_ = m.st.Tx(func(tx *store.Tx) error { return tx.SaveSettings(small) })
-		if err := m.loadSettings(); err != nil {
-			t.Fatal(err)
-		}
-		sum, err := m.Cleanup(ctx, w)
+		small := w
+		small.CacheMB = 2
+		sum, err := m.Cleanup(ctx, small)
 		if err != nil {
 			t.Fatal(err)
 		}

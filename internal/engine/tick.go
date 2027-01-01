@@ -433,7 +433,7 @@ func (e *Engine) provision(ctx context.Context, r model.Runner) time.Duration {
 		return 0
 	}
 
-	spec := RunnerSpec{Name: r.Name, JITConfig: reg.JITConfig, Image: set.RunnerImage, DindImage: set.DindImage, MemMB: r.MemMB, CPUPriority: w.CPUPriority}
+	spec := RunnerSpec{Name: r.Name, JITConfig: reg.JITConfig, Image: set.RunnerImage, DindImage: set.DindImage, MemMB: r.MemMB, CPUPriority: w.CPUPriority, NoCache: w.CacheMB < 0}
 	spec.SliceMemMB, spec.MemMaxMB = MemoryLimits(set, w, r.MemMB)
 	if model.IsPool(w.ID) {
 		// The machine is all the job gets there: nothing to limit or rank.

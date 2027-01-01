@@ -4,6 +4,16 @@ All notable changes to CI-Plane. Versions follow [Semantic Versioning](https://s
 
 ## Unreleased
 
+- **Workers have a cache.** What jobs restore from GitHub's Actions cache (`actions/cache`, `setup-node`, `setup-go`,
+  build layers with `type=gha`) stays on the worker, so the next job there has it at once; workflows stay as they are.
+  Each worker has one limit for it and for the images of Docker Hub, automatic by default, under **Edit**
+  ([Cache](docs/workers.md#-cache)). It replaces the setting *Registry mirror at most*.
+- **Node and Go are in the runner image**: the two newest LTS lines of Node and the two newest lines of Go, where
+  `setup-node` and `setup-go` find them without a download.
+- **Larger runners of GitHub** count against the included minutes of a pool by their price, as GitHub does where the plan
+  covers them, so a pool that may only use those can have one for large jobs.
+- **Limits for watched files** (inotify) of a worker are raised before a job when they are too low for several jobs side
+  by side. Before, jobs failed with *EMFILE: too many open files, watch* on servers that allow only 128.
 - **Workers fill up by what jobs really use.** A worker now reports what each runner uses. A new runner no longer
   counts twice (with the CPUs it holds and the ones it already uses), a single job that takes every idle CPU no longer
   closes a worker for the others, and a job that needs less memory than its size leaves the rest to the next one

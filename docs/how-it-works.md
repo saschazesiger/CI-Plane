@@ -136,7 +136,7 @@ free CPUs = CPUs × 90 % − busy CPUs − CPUs held for new runners
 A runner that has just started causes no load yet. So that ten jobs arriving in the same second do not all land on
 the same idle worker, a runner **holds** the CPUs of its size from the moment it is placed until its job begins. Then it lets go of them
 evenly over two minutes (*A new runner holds its CPUs for* in the settings), while its real load builds up and shows
-in the measurement. After that only its real load counts: a `large` job
+in the measurement. After that its real load counts, but at least half its size: a `large` job
 that uses one CPU leaves the other seven to the next job.
 
 Where each job has a slice ([Memory](#-memory)), the worker also reports what each runner uses. Then nothing is
@@ -242,7 +242,7 @@ load, available memory and free disk every five seconds.
 |---|---|
 | `<name>-dind` | `docker:dind`, privileged: the Docker daemon of this job only |
 | `<name>-runner` | the runner image, unprivileged, sharing the network of its daemon (service ports answer on `localhost`) |
-| `<name>-net` | the network of the job; the registry mirror joins it |
+| `<name>-net` | the network of the job; the registry mirror and the job cache join it |
 | `<name>-docker`, `-work`, `-run` | Docker data, the work directory and the daemon's socket, deleted with the job |
 | `ciplane-<name>.slice` | the cgroup of the job, with its minimum and its limit of memory ([Memory](#-memory)); stopped with the job |
 
@@ -250,17 +250,52 @@ load, available memory and free disk every five seconds.
 |---|---|
 | runner, `docker:dind` and `registry:2` images | pulled in advance and refreshed daily, so a runner starts in seconds |
 | `ci-plane-externals-<image>` | a read-only copy of the runner's tools, shared by all jobs, which container jobs need |
-| `ci-plane-mirror` | a pull-through cache for Docker Hub, emptied when it grows past its cap |
+| `ci-plane-mirror` | a pull-through cache for Docker Hub, emptied when it grows past half of the worker's cache limit |
+| `ci-plane-cache-<version>` | the job cache: copies of entries of GitHub's Actions cache (volume `ci-plane-cache`) |
 | `ciplane.slice` | the cgroup of all runners, which carries the memory limit of all of them and the CPU priority; where systemd is Docker's cgroup driver on cgroup v2 |
 
 CI-Plane only creates and removes Docker objects named `ci-plane-*` that carry a `ci-plane.*` label. Whatever else
 runs on the server is left alone.
 
-On a pool's machine the relay workflow starts the same two containers with the same script, without the registry
-mirror, the slice with its memory limit and the CPU priority ([Pools](pools.md#-the-same-environment-everywhere)).
+On a pool's machine the relay workflow starts the same two containers with the same script, without the
+caches, the slice with its memory limit and the CPU priority ([Pools](pools.md#-the-same-environment-everywhere)).
+
+## 📦 The cache of a worker
+
+The runner tells every action of a job where GitHub's cache is. On a worker, the Node that the runner starts for an
+action changes that address to the job cache, which passes every request on to GitHub and changes only one answer:
+where to download an entry. That address then points to the worker.
+
+```
+action → job cache → GitHub: "may I read this entry?"       GitHub decides, by repository and branch
+action ← job cache ← GitHub: "yes, at this signed address"  the job cache seals it into an address of its own
+action → job cache: download   from the disk, if GitHub's storage confirms that the copy is current;
+                               else from GitHub, onto the disk and to the job at the same time
+```
+
+- **A job reads what GitHub allows it to, and nothing else.** An address holds GitHub's own permission, sealed with a
+  key only the job cache has. There is no way to hand the cache a copy: they only ever come from GitHub. (A hostile job
+  that takes over the server is another matter, [as everywhere](security.md).)
+- **Jobs at the same moment share one download.** Ten jobs of a matrix that start together download an entry once.
+- **Failing means GitHub.** When the disk fails or is full, the download goes on from GitHub where it stopped. When
+  the job cache does not run, a job is not told about it. On a pool there is none.
+- **Updates do not interrupt jobs.** A new version starts next to the old one, which goes when its last job is done.
+- **One limit per worker** ([Cache](workers.md#-cache)). The registry mirror can only be emptied as a whole and gets at
+  most half; the job cache has the rest. It leaves 5 GB more free than *Least free disk*.
+
+Uploads go to GitHub directly. Actions in job containers on Alpine, and actions that are containers themselves, use
+GitHub's cache directly too. The job cache is part of the runner image, so an image of your own needs to be built on
+CI-Plane's to have it.
+
+**Watched files.** All jobs of a worker count against one limit of inotify instances and watches. Before a job,
+CI-Plane raises `fs.inotify.max_user_instances` to 8192 and `fs.inotify.max_user_watches` to 1 048 576 if they are
+lower. It never lowers them and writes no file: after a reboot the next job raises them again.
 
 ## 📐 Design decisions
 
+- **A cache that only copies.** A cache of our own would have to decide itself which branch may read what, which is
+  what keeps a pull request from poisoning the cache of the main branch. Asking GitHub every time costs a moment and
+  leaves that decision where it is made for every other runner.
 - **Registry mirror for Docker Hub only.** Docker's mirror setting does not apply to other registries such as GHCR.
   Docker Hub is where rate limits and repeated pulls hurt; other registries are pulled directly.
 - **Accounts for runners apart from the repositories.** The app that starts the runs of a pool may only start

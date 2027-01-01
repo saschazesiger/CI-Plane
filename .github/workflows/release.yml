@@ -77,7 +77,8 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: docker/build-push-action@v6
         with:
-          context: runner
+          context: .
+          file: runner/Dockerfile
           platforms: linux/amd64
           push: true
           pull: true

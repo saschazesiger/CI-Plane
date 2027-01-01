@@ -19,6 +19,7 @@ file. Read [docs/how-it-works.md](docs/how-it-works.md) for the design before ch
 | `internal/circleci/` | the provider CircleCI: starts runners through a pipeline per runner (`config.yml` is the project's config) and hands them out at `/webhook/circleci` |
 | `internal/depot/` | the provider Depot: creates a sandbox per runner through Depot's API and runs `run.sh` in it |
 | `internal/api/` | CI-Plane's HTTP API, registered on the Z-Dash server; `services.go` holds the contracts |
+| `internal/cache/`, `cmd/ci-plane-cache/`, `cmd/ci-plane-node/` | the job cache of a worker and what makes actions use it; both programs are part of the runner image, not of CI-Plane's own |
 | `internal/demo/` | demo mode on the simulator |
 | `web/` | the interface, on the Z-Dash shell |
 
@@ -57,5 +58,6 @@ go mod download github.com/saschazesiger/Z-Dash/server
 ZD="$(go list -m -f '{{.Dir}}' github.com/saschazesiger/Z-Dash/server)/zdash/dist"
 rm -rf web/.z-dash && cp -R "$ZD" web/.z-dash && chmod -R u+w web/.z-dash   # the module's copy of Z-Dash, for its tools
 node web/.z-dash/tools/check-project.mjs --config web/ds-check.json   # needs Node 22
+docker build -f runner/Dockerfile .   # the runner image, from the root
 CI_PLANE_DEMO=1 go run ./cmd/ci-plane   # the interface on simulated workers, http://localhost:8080
 ```

@@ -154,6 +154,25 @@ function runnerChip(r) {
   }
 }
 
+const CACHE_OFF = -1;
+
+/** The size CI-Plane picks by itself, as model.CacheLimitMB. */
+const autoCacheMb = (w) => Math.min(Math.max((w.diskMb || 0) / 10, 5 * 1024), 50 * 1024);
+
+function cacheText(w) {
+  if (w.cacheMb === CACHE_OFF) return 'Off';
+  return w.cacheMb ? `At most ${gb(w.cacheMb)}` : `Automatic <span class="ds-meta">(at most ${gb(autoCacheMb(w))})</span>`;
+}
+
+/** What the cache saved, in words; empty while there is nothing to say. */
+function cacheNote(w) {
+  const c = w.live.cache;
+  if (w.cacheMb === CACHE_OFF || !c) return '';
+  if (c.problem) return esc(c.problem);
+  if (!c.hits && !c.misses) return 'Cache: no job has used the Actions cache in the last 24 hours.';
+  return `Cache: in the last 24 hours, ${c.hits} of ${plural(c.hits + c.misses, 'download')} from the Actions cache came from this server, ${gb(c.hitMb, 1)} that did not have to be downloaded.`;
+}
+
 function sheetHtml(d) {
   const w = d.worker;
   const c = w.capacity;
@@ -164,6 +183,7 @@ function sheetHtml(d) {
     ['Address', `${esc(w.user)}@${esc(w.host)}:${w.port}`],
     ['Tier', `${w.tier} <span class="ds-meta">(position ${w.position + 1})</span>`],
     ['CPU priority', esc(priorityName(w.cpuPriority))],
+    ['Cache', cacheText(w)],
     ['CPUs', String(w.cpus || '–')],
     ['Memory', w.memMb ? gb(w.memMb) : '–'],
     ['Disk', w.diskMb ? gb(w.diskMb) : '–'],
@@ -191,7 +211,9 @@ function sheetHtml(d) {
       `<li><span>CPU in use now</span><strong>${t.cpuText}</strong>${bar(t.cpu)}</li>` +
       `<li><span>Memory in use now</span><strong>${t.memText}</strong>${bar(t.mem)}</li>` +
       `<li><span>Disk used</span><strong>${t.diskText}${t.diskFree ? `, ${t.diskFree}` : ''}</strong>${bar(t.disk)}</li>` +
+      (w.live.cache && w.live.cache.limitMb ? `<li><span>Cache</span><strong>${gb(w.live.cache.usedMb, 1)} of ${gb(w.live.cache.limitMb)}</strong><span class="ds-meter" aria-hidden="true" style="--ds-share: ${share(w.live.cache.usedMb, w.live.cache.limitMb).toFixed(3)}"></span></li>` : '') +
     '</ul>' +
+    (cacheNote(w) ? `<p class="ds-meta">${cacheNote(w)}</p>` : '') +
     `<p class="ds-meta">CPUs taken: ${cpus(c.busyCpus)} busy right now, whatever uses them, and ${cpus(c.heldCpus)} held for runners that use less than they count with: new ones the CPUs of their size, later at least half of them.${c.lentCpus >= 0.1 ? ` Of the busy ones, jobs use ${cpus(c.lentCpus)} beyond their sizes because nothing else wants them; a new job gets those when no worker has CPUs idle.` : ''} Memory: each runner has the memory of its size set aside, or what the latest runners on this worker turned out to need, but at least half its size. It may use more while the others leave it room; all runners together never get more than the worker gives them, the rest is kept for the system. A worker takes a job only when the free CPUs and the memory of its size are there, set aside and available right now.</p>` +
     `<dl class="ds-facts ds-facts--rows">${facts.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>` +
     '<h3 class="ds-card__subtitle">Latest runners</h3>' +
@@ -259,6 +281,17 @@ function editWorker(opener) {
   DS.dom.morphHtml($('#worker-priority'), priorityOptions(w.cpuPriority));
   $('#worker-priority').value = w.cpuPriority || 'normal';
   $('#worker-priority-hint').textContent = PRIORITY_HINT;
+  const cache = $('#worker-cache');
+  const size = $('#worker-cache-size');
+  const showSize = () => { $('#worker-cache-size-field').hidden = cache.value !== 'size'; };
+  const now = w.cacheMb === CACHE_OFF ? 'off' : w.cacheMb ? 'size' : 'auto';
+  DS.dom.morphHtml(cache, [['auto', `Automatic (at most ${gb(autoCacheMb(w))})`], ['size', 'Choose the size'], ['off', 'Off']]
+    .map(([v, text]) => `<option value="${v}"${v === now ? ' selected' : ''}>${text}</option>`).join(''));
+  cache.value = now;
+  cache.onchange = showSize;
+  size.value = Math.round((w.cacheMb > 0 ? w.cacheMb : autoCacheMb(w)) / 102.4) / 10;
+  setError(size, '');
+  showSize();
   $('#worker-name').value = w.name;
   setError($('#worker-name'), '');
   form.onsubmit = async (event) => {
@@ -271,8 +304,15 @@ function editWorker(opener) {
     try {
       await M.busy(event.submitter || $('[type="submit"]', form), () => api.patch(`/api/workers/${w.id}`, {
         name, tier: Number($('#worker-tier').value), cpuPriority: $('#worker-priority').value,
+        // 1 is refused as too small, with the sizes that are possible.
+        cacheMb: { auto: 0, off: CACHE_OFF }[cache.value] ?? (Math.round(Number(size.value) * 1024) || 1),
       }));
     } catch (error) {
+      if (error.fields && error.fields.cacheMb) {
+        setError(size, error.fields.cacheMb);
+        size.focus();
+        return;
+      }
       if (error.fields && error.fields.name) {
         setError($('#worker-name'), error.fields.name);
         $('#worker-name').focus();

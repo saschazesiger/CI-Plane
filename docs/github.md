@@ -95,18 +95,19 @@ job on. On a [pool](pools.md) the size chooses the machine.
 The default runner image is CI-Plane's own `ghcr.io/saschazesiger/ci-plane-runner` ([`runner/Dockerfile`](../runner/Dockerfile)):
 GitHub's official [`ghcr.io/actions/actions-runner`](https://github.com/actions/runner) plus what jobs most often
 install again on every fresh runner: build-essential, git, jq, unzip, zip, xz, the GitHub CLI, age, ansible-core,
-the AWS CLI and the system libraries of Chromium, Firefox and WebKit (so `playwright install` needs no
-`--with-deps`). It is a small Ubuntu image, not the large image of GitHub-hosted runners, and is rebuilt with every
-release, so its runner stays current. An installation that still had the bare official image as its runner image
+the AWS CLI, the system libraries of Chromium, Firefox and WebKit (so `playwright install` needs no
+`--with-deps`), and the two newest LTS lines of Node and the two newest lines of Go. It is a small Ubuntu image, not the large image of GitHub-hosted runners, and is rebuilt with every
+release, so its runner, Node and Go stay current. An installation that still had the bare official image as its runner image
 uses this one after the update; an image of your own stays.
 
 | | GitHub-hosted `ubuntu-latest` | CI-Plane |
 |---|---|---|
-| Preinstalled tools | hundreds (compilers, SDKs, browsers) | the C toolchain, a few CLIs and the browsers' libraries; install the rest in a step or use your own image |
-| `setup-*` actions (Node, Go, Python, Java …) | work | work; they download the toolchain each time |
+| Preinstalled tools | hundreds (compilers, SDKs, browsers) | the C toolchain, Node, Go, a few CLIs and the browsers' libraries; install the rest in a step or use your own image |
+| `setup-*` actions (Node, Go, Python, Java …) | work | work; the newest version of the two current lines of Node (LTS) and Go is there already, anything else is downloaded each time |
 | Docker | the host's daemon | a daemon for this job only; `docker build`, `docker compose` and service containers work |
 | Container jobs and service containers | yes | yes; service ports answer on `localhost` |
 | Clean machine per job | yes | yes; nothing survives the job except what you push elsewhere |
+| `actions/cache` and `type=gha` | GitHub's cache | the same cache, with copies [on the worker](workers.md#-cache) |
 | Docker Hub pulls | GitHub's cache | through a pull-through mirror on the worker |
 | CPU and memory | fixed by the runner type | memory by the size label; every CPU of the worker that is free |
 | Time limit | 6 hours | 6 hours by default (*A job may run at most* in the settings) |

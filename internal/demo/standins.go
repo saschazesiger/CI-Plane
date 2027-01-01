@@ -72,7 +72,7 @@ func (w *Workers) Prepare(ctx context.Context, wk model.Worker, progress func(st
 		"Checking Docker " + orElse(wk.Docker, "28.3.2") + " and the free disk",
 		"Pulling the runner image " + set.RunnerImage,
 		"Pulling " + set.DindImage,
-		"Starting the registry mirror ci-plane-mirror (" + set.MirrorImage + ")",
+		"Starting the caches",
 		"Running a test container",
 	} {
 		progress(step)

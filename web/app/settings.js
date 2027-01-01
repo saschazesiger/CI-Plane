@@ -18,10 +18,9 @@ const CHANGED = '<span class="ds-field__changed ds-sr"> (changed)</span>';
 const NUMBERS = {
   capacity: [
     ['reservePct', 'Kept for the system', '%', 1, 'A share of every worker\'s CPUs and memory that is never counted as free for a job.'],
-    ['cpuSettleSec', 'A new runner holds its CPUs for', 'seconds', 1, 'After its job began. A runner that has just started causes no load yet, so the CPUs of its size stay taken until its job begins and are then let go evenly over this time; afterwards only its real load counts.'],
+    ['cpuSettleSec', 'A new runner holds its CPUs for', 'seconds', 1, 'After its job began. A runner that has just started causes no load yet, so the CPUs of its size stay taken until its job begins and are then let go evenly over this time; afterwards its real load counts, but at least half its size.'],
     ['reserveMemMb', 'Memory kept on top', 'GB', 1024, 'Memory every worker keeps for itself in addition to the share above.'],
     ['minDiskFreeMb', 'Least free disk', 'GB', 1000, 'Below this a worker takes no jobs until the janitor has freed space.'],
-    ['mirrorCapMb', 'Registry mirror at most', 'GB', 1000, 'The Docker Hub cache on each worker is emptied when it grows past this.'],
   ],
   timeouts: [
     ['startTimeoutSec', 'A runner must connect within', 'seconds', 1, 'Otherwise it is removed and the job gets a new one, if possible on another worker.'],
@@ -81,10 +80,10 @@ function formHtml(s) {
       `<div class="ds-grid-2">${sizesHtml(s)}</div>` +
     '</section>' +
     '<section class="ds-card" aria-labelledby="runner-title"><h2 class="ds-card__title" id="runner-title">Runner</h2>' +
-      textField('runnerImage', 'Runner image', 'GitHub\'s official image. An image of your own must be built on it.', s) +
+      textField('runnerImage', 'Runner image', 'GitHub\'s official runner with the browser libraries, Node, Go and the job cache. Build an image of your own on it, so that it has them too.', s) +
       `<details class="ds-collapsible ds-disclosure"><summary>Advanced${icon('chevronDown', 20, 'ds-chevron')}</summary><div class="ds-disclosure__body ds-stack">` +
         textField('dindImage', 'Docker image', 'The Docker daemon each job gets for itself.', s) +
-        textField('mirrorImage', 'Registry mirror image', 'The pull-through cache for Docker Hub that runs on every worker.', s) +
+        textField('mirrorImage', 'Registry mirror image', 'Keeps images of Docker Hub on every worker. How much it may hold is part of the cache of each worker (Workers, Edit).', s) +
         textField('baseLabel', 'Label of CI-Plane', 'The label in runs-on that sends a job to CI-Plane. Every workflow uses it: change it only together with them.', s) +
       '</div></details>' +
     '</section>' +

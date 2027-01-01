@@ -20,7 +20,7 @@ import (
 // never sees them as runners and never removes them.
 const (
 	labelRunner = "ci-plane.runner"
-	labelRole   = "ci-plane.role" // mirror, externals, probe
+	labelRole   = "ci-plane.role" // mirror, cache, externals, slice, probe
 	mirrorName  = "ci-plane-mirror"
 	// dockerGID owns the socket of the inner daemon. It is the group docker
 	// of the official runner image; the runner container also gets it with
@@ -55,6 +55,23 @@ const jobSliceVar = `js=ciplane-$(printf %s "$n" | tr -cd 'a-zA-Z0-9').slice
 // the host's process namespace. Whoever may use Docker may do that anyway.
 const onHost = `docker run --rm --name "$n-slice" --label ` + labelRole + `=slice --privileged --pid host --network none --entrypoint nsenter "$dind" -t 1 -m -- `
 
+// inotifyScript raises the limits of the server for watched files to what
+// build tools and test runners need when several jobs run side by side: all
+// jobs of a worker count against one limit, and the 128 instances of many
+// distributions are gone after a few of them ("EMFILE: too many open files,
+// watch"). Only ever raised, and only until the next reboot, like the
+// slices; a watch costs memory only while it exists. Where the server does
+// not allow it, jobs run as before.
+const inotifyScript = `low=
+for kv in max_user_instances=8192 max_user_watches=1048576; do
+  [ "$(cat "/proc/sys/fs/inotify/${kv%=*}" 2>/dev/null || echo "${kv#*=}")" -ge "${kv#*=}" ] || low="$low $kv"
+done
+if [ -n "$low" ]; then
+  docker rm -f "$n-slice" >/dev/null 2>&1 || :
+  ` + onHost + `sh -c 'for kv; do echo "${kv#*=}" > "/proc/sys/fs/inotify/${kv%=*}"; done' sh $low >/dev/null 2>&1 || :
+fi
+`
+
 var nameRe = regexp.MustCompile(`^ci-plane-[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
 
 func checkName(name string) error {
@@ -66,13 +83,15 @@ func checkName(name string) error {
 
 // removeScript removes every Docker object of runner $n and fails if any is
 // left. Containers go first (with their anonymous volumes), then the network
-// (after the mirror left it), then the named volumes.
+// (after the mirror and the job cache left it), then the named volumes.
 const removeScript = `l="` + labelRunner + `=$n"
 ids=$(docker ps -aq --filter "label=$l")
 [ -z "$ids" ] || docker rm -f -v $ids >/dev/null
 docker rm -f -v "$n-runner" "$n-dind" "$n-slice" "$n-priority" >/dev/null 2>&1 || :
 for x in $(docker network ls -q --filter "label=$l"); do
-  docker network disconnect -f "$x" ` + mirrorName + ` >/dev/null 2>&1 || :
+  for c in ` + mirrorName + ` $(docker ps -a --filter label=` + labelRole + `=cache --format '{{.Names}}'); do
+    docker network disconnect -f "$x" "$c" >/dev/null 2>&1 || :
+  done
   docker network rm "$x" >/dev/null
 done
 vols=$(docker volume ls -q --filter "label=$l")
@@ -196,7 +215,7 @@ fi
 //
 // Layout (the "dind" mode of actions-runner-controller):
 //
-//	<n>-net        network of the runner; the mirror joins it
+//	<n>-net        network of the runner; the mirror and the job cache join it
 //	<n>-dind       docker:dind, privileged; its data on <n>-docker
 //	<n>-runner     the runner, in the network namespace of <n>-dind so that
 //	               ports of service containers answer on localhost
@@ -209,19 +228,28 @@ func startScript(spec engine.RunnerSpec) string { return startScriptFor(spec, fa
 // provider hands out for this runner alone and takes back afterwards. The
 // containers are the same as on a worker, so a job finds the same
 // environment wherever it runs. What only makes sense on a server that is
-// shared and kept is left out: the registry mirror, the slices with their
-// memory limits and the CPU priority.
+// shared and kept is left out: the caches, the slices with their memory
+// limits and the CPU priority.
 func HostedStartScript(spec engine.RunnerSpec) string {
 	spec.MemMB, spec.MemMaxMB, spec.SliceMemMB, spec.CPUPriority = 0, 0, 0, ""
 	return startScriptFor(spec, true)
 }
 
+// The start of <n>-dind also writes the address of the job cache into the work
+// directory, where the Node of the runner looks for it, also inside a container
+// job (cmd/ci-plane-node); and makes the directory of the tools, which
+// the daemon mounts into container jobs, writable for every user, as the one
+// in the work directory is.
 func startScriptFor(spec engine.RunnerSpec, hosted bool) string {
 	connectMirror := `docker network connect "$n-net" ` + mirrorName + ` >/dev/null 2>&1 || echo "The registry mirror is not running; Docker Hub is used directly." >&2
 `
 	useMirror := ` --registry-mirror=http://` + mirrorName + `:5000`
-	if hosted {
+	if hosted || spec.NoCache {
 		connectMirror, useMirror = "", ""
+	}
+	cache := "cache=\n"
+	if !hosted && !spec.NoCache {
+		cache = connectCache
 	}
 	// The slices need systemd as Docker's cgroup driver on cgroup v2, the
 	// default of current distributions. Elsewhere each container has the
@@ -237,7 +265,7 @@ func startScriptFor(spec engine.RunnerSpec, hosted bool) string {
 			"\njlow=" + strconv.FormatInt(int64(max(spec.MemMB, 0))<<20, 10) + `
 cgp=
 [ "$(docker info --format '{{.CgroupDriver}} {{.CgroupVersion}}' 2>/dev/null)" != "systemd 2" ] || cgp=` + cgroupSlice + "\n" + jobSliceVar
-		setSlice = sliceScript
+		setSlice = inotifyScript + sliceScript
 	}
 	lim := " $lim"
 	return `set -e
@@ -252,11 +280,11 @@ for i in "$img" "$dind"; do
 done
 ` + externalsScript + setSlice + limitsScript(spec) + `docker network create --label "$l" "$n-net" >/dev/null
 for v in docker work run; do docker volume create --label "$l" "$n-$v" >/dev/null; done
-` + connectMirror + `docker run -d --name "$n-dind" --label "$l" --privileged` + lim + ` --network "$n-net" \
-  -e DOCKER_TLS_CERTDIR= \
+` + connectMirror + cache + `docker run -d --name "$n-dind" --label "$l" --privileged` + lim + ` --network "$n-net" \
+  -e DOCKER_TLS_CERTDIR= -e "CI_PLANE_CACHE=$cache" \
   -v "$n-docker:/var/lib/docker" -v "$n-work:/home/runner/_work" -v "$n-run:/var/run" \
   -v "$ext:/home/runner/externals:ro" \
-  --entrypoint sh "$dind" -c 'chmod 0777 /home/runner/_work && exec dockerd-entrypoint.sh dockerd --host=unix:///var/run/docker.sock --group=` + dockerGID + useMirror + `' >/dev/null
+  --entrypoint sh "$dind" -c 'chmod 0777 /home/runner/_work; mkdir -p /opt/hostedtoolcache && chmod 0777 /opt/hostedtoolcache; [ -z "$CI_PLANE_CACHE" ] || echo "$CI_PLANE_CACHE" > /home/runner/_work/.ci-plane-cache; exec dockerd-entrypoint.sh dockerd --host=unix:///var/run/docker.sock --group=` + dockerGID + useMirror + `' >/dev/null
 i=0
 until docker exec "$n-dind" docker version >/dev/null 2>&1; do
   i=$((i+1))
@@ -452,9 +480,15 @@ func (m *Manager) Prepare(ctx context.Context, w model.Worker, progress func(ste
 	if _, err := m.sh(ctx, w, "set -e\nimg="+q(set.RunnerImage)+"\n"+externalsScript+fillExternals, ""); err != nil {
 		return fmt.Errorf("Copying the runner tools failed: %v", err)
 	}
-	progress("Starting the registry mirror")
-	if _, err := m.sh(ctx, w, "set -e\nmimg="+q(set.MirrorImage)+"\n"+mirrorScript, ""); err != nil {
-		return fmt.Errorf("Starting the registry mirror failed: %v", err)
+	progress("Starting the caches")
+	if w.CacheLimitMB() > 0 {
+		if _, err := m.sh(ctx, w, "set -e\nmimg="+q(set.MirrorImage)+"\n"+mirrorScript, ""); err != nil {
+			return fmt.Errorf("Starting the registry mirror failed: %v", err)
+		}
+	}
+	// Jobs run without the job cache too; the interface shows that it does not.
+	if _, err := m.syncCache(ctx, w); err != nil {
+		m.logf("node: the cache of %s: %v", w.Name, err)
 	}
 	progress("Running a test container")
 	return m.probe(ctx, w, set.DindImage)

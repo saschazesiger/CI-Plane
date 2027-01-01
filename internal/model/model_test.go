@@ -105,3 +105,13 @@ func TestTwoSizes(t *testing.T) {
 		t.Error("pauses")
 	}
 }
+
+func TestCacheLimit(t *testing.T) {
+	for _, c := range []struct{ cache, disk, want int }{
+		{0, 0, 5 << 10}, {0, 20 << 10, 5 << 10}, {0, 200 << 10, 20 << 10}, {0, 2000 << 10, 50 << 10}, {7000, 100, 7000}, {CacheOff, 200 << 10, 0},
+	} {
+		if got := (Worker{CacheMB: c.cache, DiskMB: c.disk}).CacheLimitMB(); got != c.want {
+			t.Errorf("cache %d on a disk of %d MB: %d, want %d", c.cache, c.disk, got, c.want)
+		}
+	}
+}

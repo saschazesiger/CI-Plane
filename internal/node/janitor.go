@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/saschazesiger/CI-Plane/internal/model"
@@ -24,6 +25,10 @@ type janitor struct {
 	mu        sync.Mutex // one pass per worker at a time
 	refreshed time.Time
 	last      time.Time
+
+	cache      sync.Mutex   // one syncCache per worker at a time
+	cacheImage string       // the runner image and the version of the cache in it; held by cache
+	mirrorMB   atomic.Int64 // what the registry mirror held at the last pass
 }
 
 func (m *Manager) janitorOf(id int64) *janitor {
@@ -77,7 +82,7 @@ func (m *Manager) janitorLoop(ctx context.Context, c *conn) {
 	}
 }
 
-const nothingFreed = "Nothing to free; the registry mirror runs"
+const nothingFreed = "Nothing to free"
 
 // sliceSweep stops the slices of jobs whose runner is gone, which Remove
 // could not stop (the image of its helper could not be pulled, say), and
@@ -181,19 +186,28 @@ done`, "")
 
 	// The mirror is emptied as a whole when it outgrows its cap: a pull
 	// through cache can always be filled again.
-	if set.MirrorCapMB > 0 {
+	if limit := mirrorLimitMB(w); limit > 0 {
 		out, err := m.sh(ctx, w, "docker exec "+mirrorName+" du -sm /var/lib/registry 2>/dev/null | cut -f1", "")
-		if mb, perr := strconv.Atoi(strings.TrimSpace(out)); err == nil && perr == nil && mb > set.MirrorCapMB {
-			if _, err := m.sh(ctx, w, "set -e\ndocker rm -f "+mirrorName+" >/dev/null\ndocker volume rm "+mirrorName+" >/dev/null", ""); err != nil {
-				fail("emptying the registry mirror", err)
-			} else {
-				freed += int64(mb) << 20
-				emptied = true
+		if mb, perr := strconv.Atoi(strings.TrimSpace(out)); err == nil && perr == nil {
+			if mb > limit {
+				if _, err := m.sh(ctx, w, "set -e\ndocker rm -f "+mirrorName+" >/dev/null\ndocker volume rm "+mirrorName+" >/dev/null", ""); err != nil {
+					fail("emptying the registry mirror", err)
+				} else {
+					freed += int64(mb) << 20
+					emptied = true
+					mb = 0
+				}
 			}
+			j.mirrorMB.Store(int64(mb))
 		}
+		if _, err := m.sh(ctx, w, "set -e\nmimg="+q(set.MirrorImage)+"\n"+mirrorScript, ""); err != nil {
+			fail("starting the registry mirror", err)
+		}
+	} else {
+		j.mirrorMB.Store(0)
 	}
-	if _, err := m.sh(ctx, w, "set -e\nmimg="+q(set.MirrorImage)+"\n"+mirrorScript, ""); err != nil {
-		fail("starting the registry mirror", err)
+	if _, err := m.syncCache(ctx, w); err != nil {
+		fail("the job cache", err)
 	}
 	if out, err := m.sh(ctx, w, "set -e\ndind="+q(set.DindImage)+"\n"+sliceSweep, ""); err != nil {
 		fail("removing slices of old jobs", err)

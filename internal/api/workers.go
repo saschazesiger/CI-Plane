@@ -269,7 +269,7 @@ func (s *Server) startPrepare(wk model.Worker) Task {
 		func(ctx context.Context, progress func(string)) (string, error) {
 			err := s.d.Workers.Prepare(ctx, wk, progress)
 			_ = s.d.Store.Tx(func(tx *store.Tx) error {
-				e := model.Event{Kind: "worker.prepared", WorkerID: wk.ID, Message: "Prepared: images pulled, mirror running, test container passed"}
+				e := model.Event{Kind: "worker.prepared", WorkerID: wk.ID, Message: "Prepared: images pulled, caches running, test container passed"}
 				if err != nil {
 					e = model.Event{Kind: "worker.prepare-failed", Level: model.LevelWarn, WorkerID: wk.ID, Message: "Preparation failed: " + err.Error()}
 				}
@@ -341,6 +341,24 @@ type editWorkerReq struct {
 	Draining *bool   `json:"draining"`
 	// CPUPriority applies to runners started from now on.
 	CPUPriority *string `json:"cpuPriority"`
+	// CacheMB is how much the worker may keep for later jobs: 0 lets
+	// CI-Plane decide, model.CacheOff keeps nothing.
+	CacheMB *int `json:"cacheMb"`
+}
+
+const (
+	minCacheMB = 2 << 10
+	maxCacheMB = 10 << 20
+)
+
+func cacheNote(wk model.Worker) string {
+	switch {
+	case wk.CacheMB < 0:
+		return "Cache switched off: every job downloads what it needs; what was kept is removed once no job uses it"
+	case wk.CacheMB == 0:
+		return "Cache size automatic: at most " + gb(wk.CacheLimitMB())
+	}
+	return "Cache at most " + gb(wk.CacheMB)
 }
 
 var priorityNotes = map[string]string{
@@ -370,6 +388,9 @@ func (s *Server) editWorker(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.CPUPriority != nil && !model.ValidPriority(*req.CPUPriority) {
 		errs["cpuPriority"] = "Choose normal, low or background as the CPU priority."
+	}
+	if c := req.CacheMB; c != nil && *c != 0 && *c != model.CacheOff && (*c < minCacheMB || *c > maxCacheMB) {
+		errs["cacheMb"] = fmt.Sprintf("Enter a size from %s to %s, or switch the cache off.", gb(minCacheMB), gb(maxCacheMB))
 	}
 	if len(errs) > 0 {
 		writeJSON(w, http.StatusBadRequest, apiError{Error: firstOf(errs), Fields: errs})
@@ -405,6 +426,10 @@ func (s *Server) editWorker(w http.ResponseWriter, r *http.Request) {
 		if req.CPUPriority != nil && *req.CPUPriority != wk.CPUPriority {
 			wk.CPUPriority = *req.CPUPriority
 			note(priorityNotes[wk.CPUPriority] + "; takes effect with the next runner that starts here")
+		}
+		if req.CacheMB != nil && *req.CacheMB != wk.CacheMB {
+			wk.CacheMB = *req.CacheMB
+			note(cacheNote(wk))
 		}
 		if req.Enabled != nil && *req.Enabled != wk.Enabled {
 			wk.Enabled = *req.Enabled

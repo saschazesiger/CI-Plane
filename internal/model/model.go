@@ -138,6 +138,7 @@ type Worker struct {
 	Enabled     bool   `json:"enabled"`
 	Draining    bool   `json:"draining"`
 	CPUPriority string `json:"cpuPriority"` // one of CPUPriorities
+	CacheMB     int    `json:"cacheMb"`     // see CacheLimitMB; 0 = automatic, CacheOff = none
 	State       string `json:"state"`
 	StateReason string `json:"stateReason"`
 	CPUs        int    `json:"cpus"`
@@ -147,6 +148,28 @@ type Worker struct {
 	Failures    int    `json:"failures"`
 	LastSeenAt  int64  `json:"lastSeenAt"`
 	CreatedAt   int64  `json:"createdAt"`
+}
+
+// CacheOff as the CacheMB of a worker: it keeps nothing for later jobs.
+const CacheOff = -1
+
+// The automatic size of the cache of a worker: a tenth of its disk, but
+// enough to be of use and not more than helps.
+const (
+	minAutoCacheMB = 5 << 10
+	maxAutoCacheMB = 50 << 10
+)
+
+// CacheLimitMB is the most this worker keeps for later jobs, all of it
+// together: entries of the Actions cache and images of Docker Hub.
+func (w Worker) CacheLimitMB() int {
+	switch {
+	case w.CacheMB > 0:
+		return w.CacheMB
+	case w.CacheMB < 0:
+		return 0
+	}
+	return min(max(w.DiskMB/10, minAutoCacheMB), maxAutoCacheMB)
 }
 
 // Job is a workflow job seen on GitHub.
@@ -267,7 +290,6 @@ type Settings struct {
 	CPUSettleSec     int    `json:"cpuSettleSec"`     // a new runner holds its CPUs until it worked this long
 	ReserveMemMB     int    `json:"reserveMemMb"`     // memory kept for the system on top
 	MinDiskFreeMB    int    `json:"minDiskFreeMb"`    // below: worker is disk-full
-	MirrorCapMB      int    `json:"mirrorCapMb"`      // registry mirror is emptied above
 	StartTimeoutSec  int    `json:"startTimeoutSec"`  // runner must be online within
 	IdleTimeoutSec   int    `json:"idleTimeoutSec"`   // idle runner is removed after
 	SpareGraceSec    int    `json:"spareGraceSec"`    // runner without a job to serve is removed after
@@ -301,7 +323,6 @@ func DefaultSettings() Settings {
 		ReserveMemMB:     1024,
 		CPUSettleSec:     120,
 		MinDiskFreeMB:    15000,
-		MirrorCapMB:      20000,
 		StartTimeoutSec:  120,
 		IdleTimeoutSec:   600,
 		SpareGraceSec:    60,
