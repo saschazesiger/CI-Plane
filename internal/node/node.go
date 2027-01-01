@@ -527,10 +527,10 @@ func (m *Manager) stream(ctx context.Context, c *conn, t transport) bool {
 	lines := make(chan string, 4)
 	ended := make(chan error, 1)
 	go func() {
-		var errb bytes.Buffer
-		err := t.run(sctx, statsScript(m.every), nil, &lineWriter{ctx: sctx, ch: lines}, &limited{b: &errb, n: 2048})
-		if err != nil && errb.Len() > 0 {
-			err = fmt.Errorf("%w: %s", err, lastLines(errb.String(), 2))
+		errb := &limited{n: 2048}
+		err := t.run(sctx, statsScript(m.every), nil, &lineWriter{ctx: sctx, ch: lines}, errb)
+		if said := errb.String(); err != nil && said != "" {
+			err = fmt.Errorf("%w: %s", err, lastLines(said, 2))
 		}
 		ended <- err
 	}()
@@ -599,13 +599,23 @@ func (w *lineWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// limited keeps the first n bytes and drops the rest.
+// limited keeps the first n bytes and drops the rest. A command that was
+// given up may still write while what it wrote so far is read.
 type limited struct {
-	b *bytes.Buffer
-	n int
+	n  int
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *limited) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
 }
 
 func (l *limited) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	if room := l.n - l.b.Len(); room > 0 {
 		l.b.Write(p[:min(room, len(p))])
 	}
@@ -663,12 +673,12 @@ func (m *Manager) sh(ctx context.Context, w model.Worker, script, stdin string) 
 }
 
 func runOn(ctx context.Context, t transport, script, stdin string) (string, error) {
-	var out, errb bytes.Buffer
+	out, errb := &limited{n: 4 << 20}, &limited{n: 64 << 10}
 	var in io.Reader
 	if stdin != "" {
 		in = strings.NewReader(stdin)
 	}
-	err := t.run(ctx, script, in, &limited{b: &out, n: 4 << 20}, &limited{b: &errb, n: 64 << 10})
+	err := t.run(ctx, script, in, out, errb)
 	if err != nil {
 		if ctx.Err() != nil {
 			return out.String(), errors.New("the worker did not finish in time")

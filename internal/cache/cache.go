@@ -128,6 +128,11 @@ func (s *Server) Stats() Stats { return s.disk.stats(s.now()) }
 // Tidy keeps the cache inside its limits also when others fill the disk.
 func (s *Server) Tidy() { s.disk.tidy() }
 
+// GiveWay removes copies if jobs have taken the space that must stay free.
+// It costs nothing while they have not, so it can be called every few
+// seconds: a job can fill many gigabytes in a minute.
+func (s *Server) GiveWay() { s.disk.giveWay() }
+
 // ServeHTTP is what jobs reach.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.URL.Path, blobPath) {

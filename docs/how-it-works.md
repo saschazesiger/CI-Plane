@@ -281,7 +281,8 @@ action → job cache: download   from the disk, if GitHub's storage confirms tha
   the job cache does not run, a job is not told about it. On a pool there is none.
 - **Updates do not interrupt jobs.** A new version starts next to the old one, which goes when its last job is done.
 - **One limit per worker** ([Cache](workers.md#-cache)). The registry mirror can only be emptied as a whole and gets at
-  most half; the job cache has the rest. It leaves 5 GB more free than *Least free disk*.
+  most half; the job cache has the rest. It leaves 5 GB more free than *Least free disk* and looks every 3 seconds
+  whether jobs have taken that space. If the disk still falls below *Least free disk*, the mirror is emptied too.
 
 Uploads go to GitHub directly. Actions in job containers on Alpine, and actions that are containers themselves, use
 GitHub's cache directly too. The job cache is part of the runner image, so an image of your own needs to be built on

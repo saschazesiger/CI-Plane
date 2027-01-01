@@ -115,3 +115,21 @@ func TestCacheFollowsTheWorker(t *testing.T) {
 		t.Fatalf("automatic: %.300s", c)
 	}
 }
+
+func TestMirrorTooBig(t *testing.T) {
+	for _, c := range []struct {
+		mb, limit, free, minFree int
+		want                     bool
+	}{
+		{900, 1000, 50_000, 15_000, false},
+		{1001, 1000, 50_000, 15_000, true},
+		{5000, 90_000, 15_000, 15_000, false},
+		{5000, 90_000, 14_999, 15_000, true},
+		{500, 90_000, 1_000, 15_000, false}, // would not help
+		{5000, 90_000, 0, 15_000, false},    // not known
+	} {
+		if got := mirrorTooBig(c.mb, c.limit, c.free, c.minFree); got != c.want {
+			t.Errorf("%+v: %v", c, got)
+		}
+	}
+}

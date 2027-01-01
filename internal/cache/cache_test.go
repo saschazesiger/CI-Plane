@@ -380,4 +380,30 @@ func TestLimits(t *testing.T) {
 	if n := s.Stats().Entries; n != 1 {
 		t.Fatalf("%d entries although the disk is full", n)
 	}
+	// Jobs take more of it: it goes on without being told.
+	s.GiveWay()
+	if n := s.Stats().Entries; n != 0 {
+		t.Fatalf("%d entries although jobs need the space", n)
+	}
+}
+
+// Nothing goes while enough is free, whatever the limit says: that is for
+// the slower pass.
+func TestGiveWayOnlyWhenNeeded(t *testing.T) {
+	g := newGitHub(t)
+	s, h := newCache(t, g, t.TempDir())
+	s.SetLimits(10_000, 5_000)
+	g.put("a", 3000)
+	download(t, address(t, h, "a"))
+	waitStored(t, s, 1)
+	s.disk.free = func(string) (int64, error) { return 5_000, nil }
+	s.GiveWay()
+	if n := s.Stats().Entries; n != 1 {
+		t.Fatalf("%d entries although enough is free", n)
+	}
+	s.disk.free = func(string) (int64, error) { return 4_999, nil }
+	s.GiveWay()
+	if n := s.Stats().Entries; n != 0 {
+		t.Fatalf("%d entries although jobs need the space", n)
+	}
 }

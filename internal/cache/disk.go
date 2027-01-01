@@ -129,6 +129,14 @@ func (d *disk) tidy() {
 	d.makeRoom(0)
 }
 
+func (d *disk) giveWay() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if free, err := d.free(d.dir); err == nil && free < d.minFree {
+		d.makeRoom(0)
+	}
+}
+
 func (d *disk) sweepParts() {
 	list, _ := os.ReadDir(d.dir)
 	for _, de := range list {

@@ -86,8 +86,13 @@ func serve(dir string) error {
 	go func() { errs <- http.Serve(l, admin) }()
 	go func() { errs <- jobs.ListenAndServe() }()
 	go func() {
-		for range time.Tick(time.Minute) {
-			c.Tidy()
+		for i := 1; ; i++ {
+			time.Sleep(3 * time.Second)
+			if i%20 == 0 {
+				c.Tidy()
+			} else {
+				c.GiveWay()
+			}
 		}
 	}()
 	select {

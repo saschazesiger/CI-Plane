@@ -88,9 +88,9 @@ Every ten minutes per worker, and every five minutes while the disk is low, the 
 - removes older versions of these images that CI-Plane pulled itself, unless something else uses or tags them. An
   image that was already on the server before CI-Plane first pulled that tag is not CI-Plane's and stays
 - removes the runner tool volumes of runner images that are no longer current
-- empties the registry mirror when it grows past half of the worker's [cache limit](workers.md#-cache), and removes what
-  the job cache has used longest ago when that is past its share or the disk runs low (the job cache does this by itself,
-  every minute)
+- empties the registry mirror when it grows past half of the worker's [cache limit](workers.md#-cache) or the worker
+  takes no jobs for lack of disk, and removes what the job cache has used longest ago when that is past its share or the
+  disk runs low (the job cache does this by itself, within seconds)
 - makes sure the caches run
 
 It never runs `docker system prune` and never touches containers, images or volumes that are not CI-Plane's. The

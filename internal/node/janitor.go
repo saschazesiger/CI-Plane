@@ -184,12 +184,12 @@ done`, "")
 	}
 	volumes += strings.Count(out, "removed ")
 
-	// The mirror is emptied as a whole when it outgrows its cap: a pull
-	// through cache can always be filled again.
+	// The mirror is emptied as a whole: a pull through cache can always be
+	// filled again.
 	if limit := mirrorLimitMB(w); limit > 0 {
 		out, err := m.sh(ctx, w, "docker exec "+mirrorName+" du -sm /var/lib/registry 2>/dev/null | cut -f1", "")
 		if mb, perr := strconv.Atoi(strings.TrimSpace(out)); err == nil && perr == nil {
-			if mb > limit {
+			if mirrorTooBig(mb, limit, m.Status(w.ID).DiskFreeMB, set.MinDiskFreeMB) {
 				if _, err := m.sh(ctx, w, "set -e\ndocker rm -f "+mirrorName+" >/dev/null\ndocker volume rm "+mirrorName+" >/dev/null", ""); err != nil {
 					fail("emptying the registry mirror", err)
 				} else {

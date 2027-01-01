@@ -146,8 +146,9 @@ worker read from its disk.
 | **Choose the size** | from 2 GB |
 | **Off** | every job downloads everything itself; what was kept is removed |
 
-There is nothing else to look after. What was used longest ago goes first, and the cache gives way when the disk fills
-up, before the worker would stop taking jobs. A change takes effect at once. The side sheet shows how full the cache is
+There is nothing else to look after. What was used longest ago goes first, and the cache gives way within seconds when
+jobs need the disk, before the worker would stop taking jobs. So on a server that only runs jobs, the limit can be the
+whole disk. A change takes effect at once. The side sheet shows how full the cache is
 and how much did not have to be downloaded in the last 24 hours.
 
 GitHub still decides what a job may read, by repository and branch, and its limits (10 GB per repository) still apply:

@@ -98,6 +98,14 @@ docker volume rm ` + mirrorName + ` >/dev/null 2>&1 || :
 // mirrorLimitMB is when the registry mirror of a worker is emptied.
 func mirrorLimitMB(w model.Worker) int { return w.CacheLimitMB() / 2 }
 
+// mirrorTooBig reports whether the registry mirror has to be emptied: it
+// outgrew its limit, or the worker takes no jobs for lack of disk. The job
+// cache gives way before that, so the mirror is what is left to give then,
+// if it holds enough to help. free is 0 when it is not known.
+func mirrorTooBig(mb, limit, free, minFree int) bool {
+	return mb > limit || (free > 0 && free < minFree && mb >= 1024)
+}
+
 // syncCache brings the cache of a worker in line with its settings and
 // returns its state; nil means that there is nothing to tell yet.
 func (m *Manager) syncCache(ctx context.Context, w model.Worker) (*provider.CacheUse, error) {
