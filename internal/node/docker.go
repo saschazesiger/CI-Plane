@@ -13,6 +13,7 @@ import (
 
 	"github.com/saschazesiger/CI-Plane/internal/engine"
 	"github.com/saschazesiger/CI-Plane/internal/model"
+	"github.com/saschazesiger/CI-Plane/internal/provider"
 )
 
 // Labels. Everything of one runner carries labelRunner, which is what List
@@ -55,22 +56,49 @@ const jobSliceVar = `js=ciplane-$(printf %s "$n" | tr -cd 'a-zA-Z0-9').slice
 // the host's process namespace. Whoever may use Docker may do that anyway.
 const onHost = `docker run --rm --name "$n-slice" --label ` + labelRole + `=slice --privileged --pid host --network none --entrypoint nsenter "$dind" -t 1 -m -- `
 
-// inotifyScript raises the limits of the server for watched files to what
-// build tools and test runners need when several jobs run side by side: all
-// jobs of a worker count against one limit, and the 128 instances of many
-// distributions are gone after a few of them ("EMFILE: too many open files,
-// watch"). Only ever raised, and only until the next reboot, like the
-// slices; a watch costs memory only while it exists. Where the server does
-// not allow it, jobs run as before.
-const inotifyScript = `low=
-for kv in max_user_instances=8192 max_user_watches=1048576; do
-  [ "$(cat "/proc/sys/fs/inotify/${kv%=*}" 2>/dev/null || echo "${kv#*=}")" -ge "${kv#*=}" ] || low="$low $kv"
+// kernelScript gives every machine the same kernel settings, as far as they
+// can make a job fail on one and not on another. All jobs of a worker count
+// against one limit of watched files, and the 128 instances of many
+// distributions are gone after a few build tools ("EMFILE: too many open
+// files, watch"); databases in containers ask for asynchronous I/O, search
+// engines for memory maps, and every container for a kernel key. iptables of
+// older images needs the modules of its tables, which no container can load.
+// Values are only ever raised, and everything lasts until the next reboot,
+// like the slices. Where the server does not allow it, jobs run as before.
+const kernelScript = `low=
+for kv in fs/inotify/max_user_instances=8192 fs/inotify/max_user_watches=1048576 fs/aio-max-nr=1048576 vm/max_map_count=1048576 kernel/keys/maxkeys=2000 kernel/keys/maxbytes=2000000; do
+  [ "$(cat "/proc/sys/${kv%=*}" 2>/dev/null || echo "${kv#*=}")" -ge "${kv#*=}" ] || low="$low $kv"
 done
-if [ -n "$low" ]; then
+mods=
+for m in ip_tables iptable_filter iptable_nat iptable_mangle ip6_tables ip6table_filter ip6table_nat; do
+  grep -q "^$m " /proc/modules 2>/dev/null || mods="$mods $m"
+done
+# What is built into the kernel or does not exist is in no list: one try per
+# boot is enough.
+[ ! -e "/run/ci-plane-modules" ] || mods=
+if [ -n "$low$mods" ]; then
   docker rm -f "$n-slice" >/dev/null 2>&1 || :
-  ` + onHost + `sh -c 'for kv; do echo "${kv#*=}" > "/proc/sys/fs/inotify/${kv%=*}"; done' sh $low >/dev/null 2>&1 || :
+  ` + onHost + `sh -c 'for m in $1; do modprobe "$m"; done; : > /run/ci-plane-modules; chmod 644 /run/ci-plane-modules; for kv in $2; do echo "${kv#*=}" > "/proc/sys/${kv%=*}"; done' sh "$mods" "$low" >/dev/null 2>&1 || :
 fi
 `
+
+// What a container gets no matter how the Docker daemon of its machine is set
+// up: open files as on GitHub's own runners, and shared memory that a browser
+// does not run out of (it only counts as memory of the job when used).
+//
+// The disk of a job is thrown away with it, so nothing is gained by waiting
+// until data is safe on it, and on a server with hard disks or a busy one
+// that is most of the time a database in a test, a package manager or a pull
+// needs. noSync tells every program of the job, also in the containers it
+// starts, that the data is written; the kernel writes it when it suits. Only a
+// server that loses power would lose it, and the job with it. An error number
+// of 0 is a success. The flag reads the profile from the script.
+const (
+	noSync = `{"defaultAction":"SCMP_ACT_ALLOW","syscalls":[{"names":["fsync","fdatasync","sync","syncfs","sync_file_range"],"action":"SCMP_ACT_ERRNO","errnoRet":0}]}`
+
+	sameLimits = ` --ulimit nofile=65536:524288`
+	sharedMem  = ` --shm-size 2g`
+)
 
 var nameRe = regexp.MustCompile(`^ci-plane-[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
 
@@ -122,9 +150,9 @@ docker volume create --label ` + labelRole + `=externals "$ext" >/dev/null
 const fillExternals = `docker run --rm --network none -u 0 -v "$ext:/e" --entrypoint sh "$img" -c 'exec 9>/e/.ci-plane-lock; flock 9 2>/dev/null || :; test -f /e/.ci-plane-ready || { cp -a --remove-destination /home/runner/externals/. /e/ && touch /e/.ci-plane-ready; }'
 `
 
-// limitsScript sets $lim to the resource flags of both containers. CPU gets
-// a weight and never a limit: a job uses every CPU nobody else wants, and
-// the weight decides who gets how much when the CPUs are contended. Job
+// limitsScript sets $lim to the resource flags of both containers. CPU only
+// gets a weight here (which CPUs a job has is up to its slice, see
+// sliceScript): it decides who gets how much when the CPUs are contended. Job
 // containers run in the cgroup of the daemon container, so its weight and
 // its memory cover them all.
 //
@@ -146,6 +174,22 @@ func limitsScript(spec engine.RunnerSpec) string {
 `
 }
 
+// pickCPUs reads the CPUs of the server ("online 0-7") and those of each job,
+// and prints the want CPUs the fewest jobs have; nothing if that is all.
+const pickCPUs = `
+function each(list, add,   p, i, r, c) { split(list, p, ","); for (i in p) { split(p[i], r, "-"); for (c = r[1] + 0; c <= (r[2] == "" ? r[1] : r[2]) + 0; c++) if (add) used[c]++; else { used[c] = 0; n++; if (c > top) top = c } } }
+$1 == "online" { each($2, 0); next }
+NF { each($1, 1) }
+END {
+  if (want >= n) exit
+  for (; want > 0; want--) {
+    best = -1
+    for (c = 0; c <= top; c++) if (c in used && !(c in mine) && (best < 0 || used[c] < used[best])) best = c
+    mine[best]; out = out (out == "" ? "" : ",") best
+  }
+  print out
+}`
+
 // sliceScript prepares the slices: ciplane.slice gets the CPU priority $prio
 // and the memory limit $smax of all runners, the slice of the job its limit
 // $jmax and its minimum $jlow (bytes, or max). Setting the slice of the job
@@ -162,6 +206,12 @@ func limitsScript(spec engine.RunnerSpec) string {
 // Background is CPUWeight=idle (cgroup cpu.idle, Linux 5.15 and systemd 252):
 // the runners only get CPU time nothing else wants. Older systems get the
 // lowest weight instead.
+//
+// The slice of the job also gets $ncpu CPUs of its own choice (AllowedCPUs):
+// those the fewest other jobs have. Programs count the CPUs they may run on,
+// so a job starts as many processes on every worker, whatever its size. Jobs
+// share CPUs once there are more jobs than that; the lock has runners that
+// start at the same moment choose one after the other.
 //
 // Where systemd cannot do it, a runner of priority normal starts without
 // the slices, as on a server without systemd; a priority low or background
@@ -196,9 +246,16 @@ const sliceScript = `if [ -n "$cgp" ]; then
     esac
   fi
   jm=$jmax; [ "$jm" != max ] || jm=infinity
+  cpus=
+  if [ "$ncpu" -gt 0 ]; then
+    lock=${HOME:-/tmp}/.ci-plane-cpus
+    if (: >> "$lock") 2>/dev/null; then exec 8>>"$lock"; flock -w 30 8 2>/dev/null || :; fi
+    cpus=$({ echo "online $(cat /sys/devices/system/cpu/online)"; cat "$g"/ciplane-*.slice/cpuset.cpus 2>/dev/null; } | awk -v want="$ncpu" '` + pickCPUs + `' 2>/dev/null) || cpus=
+  fi
   # A job does not swap: its limit would only make it slow, not stop it.
-  if wait_for slice_is && set_props "$js" "MemoryMax=$jm" "MemoryLow=$jlow" MemorySwapMax=0 && wait_for job_is; then
-    :
+  job_props() { set_props "$js" "MemoryMax=$jm" "MemoryLow=$jlow" MemorySwapMax=0 "$@"; }
+  if wait_for slice_is && { { [ -n "$cpus" ] && job_props "AllowedCPUs=$cpus" 2>/dev/null; } || job_props; } && wait_for job_is; then
+    exec 8>&- # the next one may choose
   elif [ "$prio" = ` + model.PriorityNormal + ` ]; then
     cgp=
   else
@@ -229,9 +286,9 @@ func startScript(spec engine.RunnerSpec) string { return startScriptFor(spec, fa
 // containers are the same as on a worker, so a job finds the same
 // environment wherever it runs. What only makes sense on a server that is
 // shared and kept is left out: the caches, the slices with their memory
-// limits and the CPU priority.
+// limits and the CPU priority. The kernel settings are the same.
 func HostedStartScript(spec engine.RunnerSpec) string {
-	spec.MemMB, spec.MemMaxMB, spec.SliceMemMB, spec.CPUPriority = 0, 0, 0, ""
+	spec.MemMB, spec.MemMaxMB, spec.SliceMemMB, spec.CPUs, spec.CPUPriority = 0, 0, 0, 0, ""
 	return startScriptFor(spec, true)
 }
 
@@ -241,11 +298,14 @@ func HostedStartScript(spec engine.RunnerSpec) string {
 // the daemon mounts into container jobs, writable for every user, as the one
 // in the work directory is.
 func startScriptFor(spec engine.RunnerSpec, hosted bool) string {
-	connectMirror := `docker network connect "$n-net" ` + mirrorName + ` >/dev/null 2>&1 || echo "The registry mirror is not running; Docker Hub is used directly." >&2
+	// BuildKit in a container of the job cannot look up the name of the
+	// mirror, so it gets the address.
+	connectMirror := `mirror=
+docker network connect "$n-net" ` + mirrorName + ` >/dev/null 2>&1 && mirror=$(docker inspect -f "{{with index .NetworkSettings.Networks \"$n-net\"}}{{.IPAddress}}{{end}}" ` + mirrorName + ` 2>/dev/null) || echo "The registry mirror is not running; Docker Hub is used directly." >&2
 `
 	useMirror := ` --registry-mirror=http://` + mirrorName + `:5000`
 	if hosted || spec.NoCache {
-		connectMirror, useMirror = "", ""
+		connectMirror, useMirror = "mirror=\n", ""
 	}
 	cache := "cache=\n"
 	if !hosted && !spec.NoCache {
@@ -261,11 +321,11 @@ func startScriptFor(spec engine.RunnerSpec, hosted bool) string {
 		if prio == "" {
 			prio = model.PriorityNormal
 		}
-		vars = "prio=" + q(prio) + "\nsmax=" + bytesOrMax(spec.SliceMemMB) + "\njmax=" + bytesOrMax(spec.MemMaxMB) +
+		vars = "prio=" + q(prio) + "\nsmax=" + bytesOrMax(spec.SliceMemMB) + "\njmax=" + bytesOrMax(spec.MemMaxMB) + "\nncpu=" + strconv.Itoa(max(spec.CPUs, 0)) +
 			"\njlow=" + strconv.FormatInt(int64(max(spec.MemMB, 0))<<20, 10) + `
 cgp=
 [ "$(docker info --format '{{.CgroupDriver}} {{.CgroupVersion}}' 2>/dev/null)" != "systemd 2" ] || cgp=` + cgroupSlice + "\n" + jobSliceVar
-		setSlice = inotifyScript + sliceScript
+		setSlice = sliceScript
 	}
 	lim := " $lim"
 	return `set -e
@@ -278,13 +338,15 @@ l="` + labelRunner + `=$n"
 for i in "$img" "$dind"; do
   docker image inspect "$i" >/dev/null 2>&1 || docker pull -q "$i" >/dev/null || { echo "Could not pull the image $i; check its name in the settings." >&2; exit 1; }
 done
-` + externalsScript + setSlice + limitsScript(spec) + `docker network create --label "$l" "$n-net" >/dev/null
+` + externalsScript + kernelScript + setSlice + limitsScript(spec) + `docker network create --label "$l" "$n-net" >/dev/null
 for v in docker work run; do docker volume create --label "$l" "$n-$v" >/dev/null; done
-` + connectMirror + cache + `docker run -d --name "$n-dind" --label "$l" --privileged` + lim + ` --network "$n-net" \
-  -e DOCKER_TLS_CERTDIR= -e "CI_PLANE_CACHE=$cache" \
+` + connectMirror + cache + `docker run -d --name "$n-dind" --label "$l" --privileged` + lim + sameLimits + ` --network "$n-net" --dns-search . --security-opt seccomp=/dev/stdin \
+  -e DOCKER_TLS_CERTDIR= -e "CI_PLANE_CACHE=$cache" -e "CI_PLANE_MIRROR=$mirror" \
   -v "$n-docker:/var/lib/docker" -v "$n-work:/home/runner/_work" -v "$n-run:/var/run" \
   -v "$ext:/home/runner/externals:ro" \
-  --entrypoint sh "$dind" -c 'chmod 0777 /home/runner/_work; mkdir -p /opt/hostedtoolcache && chmod 0777 /opt/hostedtoolcache; [ -z "$CI_PLANE_CACHE" ] || echo "$CI_PLANE_CACHE" > /home/runner/_work/.ci-plane-cache; exec dockerd-entrypoint.sh dockerd --host=unix:///var/run/docker.sock --group=` + dockerGID + useMirror + `' >/dev/null
+  --entrypoint sh "$dind" -c 'chmod 0777 /home/runner/_work; mkdir -p /opt/hostedtoolcache && chmod 0777 /opt/hostedtoolcache; [ -z "$CI_PLANE_CACHE" ] || echo "$CI_PLANE_CACHE" > /home/runner/_work/.ci-plane-cache; [ -z "$CI_PLANE_MIRROR" ] || printf "[registry.\"docker.io\"]\n  mirrors = [\"%s:5000\"]\n[registry.\"%s:5000\"]\n  http = true\n  insecure = true\n" "$CI_PLANE_MIRROR" "$CI_PLANE_MIRROR" > /home/runner/_work/.ci-plane-buildkitd.toml; unset CI_PLANE_MIRROR; exec dockerd-entrypoint.sh dockerd --host=unix:///var/run/docker.sock --group=` + dockerGID + ` --default-ulimit nofile=65536:524288` + useMirror + `' >/dev/null <<'CI_PLANE_PROFILE'
+` + noSync + `
+CI_PLANE_PROFILE
 i=0
 until docker exec "$n-dind" docker version >/dev/null 2>&1; do
   i=$((i+1))
@@ -296,7 +358,7 @@ until docker exec "$n-dind" docker version >/dev/null 2>&1; do
   sleep 0.2
 done
 docker exec "$n-dind" test -f /home/runner/externals/.ci-plane-ready || ` + fillExternals + `
-printf 'ACTIONS_RUNNER_INPUT_JITCONFIG=%s\n' "$jit" | docker create --name "$n-runner" --label "$l"` + lim + ` \
+printf 'ACTIONS_RUNNER_INPUT_JITCONFIG=%s\n' "$jit" | docker create --name "$n-runner" --label "$l"` + lim + sameLimits + sharedMem + ` \
   --network "container:$n-dind" --group-add ` + dockerGID + ` \
   -v "$n-work:/home/runner/_work" -v "$n-run:/var/run" \
   --env-file /dev/stdin "$img" ./run.sh >/dev/null
@@ -325,7 +387,11 @@ func (m *Manager) Start(ctx context.Context, w model.Worker, spec engine.RunnerS
 	// A real JIT config is kilobytes long; replacing a short test value
 	// would only mangle the text.
 	if len(spec.JITConfig) >= 8 {
-		err = errors.New(strings.ReplaceAll(err.Error(), spec.JITConfig, "[runner configuration]"))
+		clean := errors.New(strings.ReplaceAll(err.Error(), spec.JITConfig, "[runner configuration]"))
+		if errors.Is(err, provider.ErrPassing) {
+			clean = passing{clean}
+		}
+		err = clean
 	}
 	// Undo the half start even when ctx has ended.
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
@@ -350,7 +416,9 @@ func (m *Manager) Remove(ctx context.Context, w model.Worker, runner string) err
 // for lack of memory (Docker keeps that after the container exited), and for
 // every runner the counters of the slice of its job: how often a limit
 // inside the job was reached (oom, counting the containers the job started),
-// and how many processes the kernel stopped (oom_kill).
+// how many processes the kernel stopped (oom_kill; one limit that is reached
+// can stop all processes of a container), and how often the limit of the job
+// itself was reached (oom of memory.events.local).
 const listScript = `set -e
 docker ps -a --filter label=` + labelRunner + ` --format 'c	{{.Label "` + labelRunner + `"}}	{{.Names}}	{{.State}}	{{.Status}}'
 docker volume ls --filter label=` + labelRunner + ` --format 'v	{{.Label "` + labelRunner + `"}}'
@@ -360,7 +428,7 @@ ids=$(docker ps -aq --filter label=` + labelRunner + `)
 for n in $(docker ps -a --filter label=` + labelRunner + ` --format '{{.Label "` + labelRunner + `"}}' | sort -u); do
   ` + jobSliceVar + `  f=/sys/fs/cgroup/` + cgroupSlice + `/$js/memory.events
   # The slice may be stopped between the test and the read.
-  [ ! -r "$f" ] || awk -v n="$n" '$1 == "oom" {o = $2} $1 == "oom_kill" {k = $2} END {printf "m\t%s\t%d\t%d\n", n, o, k}' "$f" 2>/dev/null || :
+  [ ! -r "$f" ] || awk -v n="$n" '$1 == "oom" {if (FILENAME ~ /local$/) l = $2; else o = $2} $1 == "oom_kill" && FILENAME !~ /local$/ {k = $2} END {printf "m\t%s\t%d\t%d\t%d\n", n, o, k, l}' "$f" "$f.local" 2>/dev/null || :
 done
 `
 
@@ -397,15 +465,16 @@ func parseList(out string) []engine.Container {
 			}
 		case f[0] == "o" && len(f) == 3 && f[2] == "true":
 			c.OOMKilled = true
-		case f[0] == "m" && len(f) == 4:
+		case f[0] == "m" && len(f) == 5:
 			// A limit inside the job was reached, or the kernel stopped a
 			// process of the job while none was: all runners together
 			// were at theirs, or the whole server was out of memory.
 			oom, err1 := strconv.Atoi(f[2])
 			kills, err2 := strconv.Atoi(f[3])
-			if err1 == nil && err2 == nil && kills > 0 {
+			own, err3 := strconv.Atoi(f[4])
+			if err1 == nil && err2 == nil && err3 == nil && kills > 0 {
 				c.OOMKilled = true
-				c.OverLimit, c.MemoryFull = oom > 0, oom == 0
+				c.OverLimit, c.InnerLimit, c.MemoryFull = own > 0, oom > 0 && own == 0, oom == 0
 			}
 		}
 	}

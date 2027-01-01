@@ -31,7 +31,7 @@ func TestScriptsOfTheCacheAreValidShell(t *testing.T) {
 	if s := startScript(spec); !strings.Contains(s, "max_user_instances=8192") || !strings.Contains(s, "CI_PLANE_CACHE=$cache") {
 		t.Error("the runner of a worker lacks its limits or its cache")
 	}
-	if s := HostedStartScript(spec); strings.Contains(s, "max_user_instances") || strings.Contains(s, "network connect") {
+	if s := HostedStartScript(spec); !strings.Contains(s, "max_user_instances=8192") || strings.Contains(s, "network connect") {
 		t.Error("the runner of a pool has what only a worker has")
 	}
 }

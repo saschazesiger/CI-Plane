@@ -349,6 +349,19 @@ func (w *World) Lose(runnerName string) {
 	}
 }
 
+// LoseUnfinished is Lose, and GitHub shows a step of the job that never
+// ended: nobody told it how the job went on.
+func (w *World) LoseUnfinished(runnerName string) {
+	w.mu.Lock()
+	for _, r := range w.runners {
+		if j, ok := w.jobs[r.jobID]; ok && r.name == runnerName {
+			j.ev.Unfinished = true
+		}
+	}
+	w.mu.Unlock()
+	w.Lose(runnerName)
+}
+
 // AddContainer puts a container on a worker that nobody asked for.
 func (w *World) AddContainer(workerID int64, name string) {
 	w.mu.Lock()
@@ -489,7 +502,8 @@ func (w *World) Job(_ context.Context, _ int64, _ string, jobID int64) (engine.J
 
 // RerunJob implements engine.Forge: the job comes back as a new job of the
 // next attempt of its run.
-func (w *World) RerunJob(_ context.Context, _ int64, _ string, _, jobID int64, _ int) error {
+func (w *World) RerunJob(_ context.Context, _ int64, _ string, lost engine.LostJob) error {
+	jobID := lost.ID
 	w.mu.Lock()
 	if w.FailRerun > 0 {
 		w.FailRerun--
@@ -512,7 +526,7 @@ func (w *World) RerunJob(_ context.Context, _ int64, _ string, _, jobID int64, _
 	ev := j.ev
 	ev.ID = jobID + 1_000_000
 	ev.Action, ev.RunnerName, ev.Conclusion, ev.At = "queued", "", "", 0
-	ev.RunAttempt = j.ev.RunAttempt + 1
+	ev.RunAttempt, ev.Unfinished = j.ev.RunAttempt+1, false
 	w.jobs[ev.ID] = &job{ev: ev, steps: j.total, total: j.total}
 	w.Reruns[jobID] = ev.ID
 	w.mu.Unlock()

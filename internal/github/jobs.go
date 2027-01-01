@@ -29,6 +29,11 @@ type ghJob struct {
 	Labels       []string `json:"labels"`
 	RunnerName   string   `json:"runner_name"`
 	RunAttempt   int      `json:"run_attempt"`
+	Steps        []ghStep `json:"steps"`
+}
+
+type ghStep struct {
+	Status string `json:"status"`
 }
 
 type ghRepo struct {
@@ -79,6 +84,11 @@ func toEvent(j ghJob, repo ghRepo) engine.JobEvent {
 		ev.Action, ev.At = "in_progress", millis(j.StartedAt)
 	case "completed":
 		ev.Action, ev.At = "completed", millis(j.CompletedAt)
+		for _, st := range j.Steps {
+			if st.Status != "completed" {
+				ev.Unfinished = true
+			}
+		}
 	}
 	if ev.Action != "completed" {
 		ev.Conclusion = ""
@@ -273,27 +283,34 @@ func (s *Service) Job(ctx context.Context, accountID int64, repo string, jobID i
 
 // RerunJob implements engine.Forge. GitHub starts a new attempt of the run
 // with this job (and the jobs that depend on it); it arrives as a new job.
-func (s *Service) RerunJob(ctx context.Context, accountID int64, repo string, runID, jobID int64, attempt int) error {
+func (s *Service) RerunJob(ctx context.Context, accountID int64, repo string, job engine.LostJob) error {
 	base, err := repoPath(repo)
 	if err != nil {
 		return err
 	}
-	// Asking twice would start two attempts. If the run is past the attempt
-	// of the job, an earlier call got through although its answer was lost.
-	if runID != 0 && attempt > 0 {
+	id := job.ID
+	// Asking twice would start two attempts, so the run is looked at first.
+	// If it is past the attempt of the job, either an earlier call got
+	// through although its answer was lost, or another job of the run was run
+	// again.
+	if job.RunID != 0 && job.RunAttempt > 0 {
+		runPath := base + "/actions/runs/" + strconv.FormatInt(job.RunID, 10)
 		var run ghRun
-		_, err := s.getJSON(ctx, call{method: http.MethodGet, path: base + "/actions/runs/" + strconv.FormatInt(runID, 10), auth: authInstallation, account: accountID}, &run)
+		_, err := s.getJSON(ctx, call{method: http.MethodGet, path: runPath, auth: authInstallation, account: accountID}, &run)
 		switch {
 		case statusOf(err) == http.StatusNotFound:
 			return engine.ErrGone
 		case err != nil:
 			return err
-		case run.RunAttempt > attempt:
-			return nil
+		}
+		if run.RunAttempt > job.RunAttempt {
+			if id, err = s.carriedOver(ctx, accountID, runPath, job); err != nil || id == 0 {
+				return err
+			}
 		}
 	}
 	_, err = s.do(ctx, call{
-		method: http.MethodPost, path: base + "/actions/jobs/" + strconv.FormatInt(jobID, 10) + "/rerun",
+		method: http.MethodPost, path: base + "/actions/jobs/" + strconv.FormatInt(id, 10) + "/rerun",
 		auth: authInstallation, account: accountID, body: map[string]any{},
 	})
 	var ae *apiError
@@ -311,6 +328,33 @@ func (s *Service) RerunJob(ctx context.Context, accountID int64, repo string, ru
 		return errors.New("GitHub does not accept it now (" + ae.Message + ")")
 	}
 	return err
+}
+
+// carriedOver finds a lost job in the latest attempt of its run. GitHub
+// copies the jobs it does not run again into each new attempt, under a new id
+// but with the runner they ran on. It returns 0 if the job is there without
+// that runner: then it was run again.
+func (s *Service) carriedOver(ctx context.Context, accountID int64, runPath string, job engine.LostJob) (int64, error) {
+	for page := 1; page <= 10; page++ {
+		var res struct {
+			Jobs []ghJob `json:"jobs"`
+		}
+		if _, err := s.getJSON(ctx, call{
+			method: http.MethodGet, path: fmt.Sprintf("%s/jobs?filter=latest&per_page=100&page=%d", runPath, page),
+			auth: authInstallation, account: accountID,
+		}, &res); err != nil {
+			return 0, err
+		}
+		for _, j := range res.Jobs {
+			if job.RunnerName != "" && j.RunnerName == job.RunnerName && j.Name == job.Name && j.Status == "completed" && j.Conclusion == "failure" {
+				return j.ID, nil
+			}
+		}
+		if len(res.Jobs) < 100 {
+			break
+		}
+	}
+	return 0, nil
 }
 
 func (s *Service) dropCond(accountID int64, path string) {

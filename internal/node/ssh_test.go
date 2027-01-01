@@ -201,7 +201,10 @@ func TestParseList(t *testing.T) {
 		"c\tci-plane-a-4\tci-plane-a-4-runner\texited\tExited (0) 1 second ago\n" +
 		"c\tci-plane-a-5\tci-plane-a-5-runner\texited\tExited (0) 1 second ago\n" +
 		"o\tci-plane-a-1\tfalse\no\tci-plane-a-2\ttrue\no\tci-plane-a-4\ttrue\no\tci-plane-a-5\ttrue\no\t\ttrue\n" +
-		"m\tci-plane-a-1\t0\t0\nm\tci-plane-a-2\t0\t1\nm\tci-plane-a-4\t3\t1\n"
+		"m\tci-plane-a-1\t0\t0\t0\nm\tci-plane-a-2\t0\t1\t0\nm\tci-plane-a-4\t3\t1\t3\n" +
+		// A container the job started reached the limit the job gave it, and
+		// all four processes in it went at once.
+		"c\tci-plane-a-6\tci-plane-a-6-runner\texited\tExited (0) 1 second ago\nm\tci-plane-a-6\t1\t4\t0\n"
 	got := parseList(out)
 	want := []engine.Container{
 		{Runner: "ci-plane-a-1", Running: false, ExitCode: 137},
@@ -209,6 +212,7 @@ func TestParseList(t *testing.T) {
 		{Runner: "ci-plane-a-3"},
 		{Runner: "ci-plane-a-4", OOMKilled: true, OverLimit: true},
 		{Runner: "ci-plane-a-5", OOMKilled: true},
+		{Runner: "ci-plane-a-6", OOMKilled: true, InnerLimit: true},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("got %+v", got)

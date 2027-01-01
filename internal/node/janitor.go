@@ -25,6 +25,7 @@ type janitor struct {
 	mu        sync.Mutex // one pass per worker at a time
 	refreshed time.Time
 	last      time.Time
+	stale     atomic.Bool // another worker found a newer image
 
 	cache      sync.Mutex   // one syncCache per worker at a time
 	cacheImage string       // the runner image and the version of the cache in it; held by cache
@@ -67,7 +68,7 @@ func (m *Manager) janitorLoop(ctx context.Context, c *conn) {
 			last = start
 		}
 		low := st.DiskFreeMB > 0 && st.DiskFreeMB < m.settings().MinDiskFreeMB
-		if time.Since(last) < m.janitorEvery && !(low && time.Since(last) > 5*time.Minute) {
+		if time.Since(last) < m.janitorEvery && !(low && time.Since(last) > 5*time.Minute) && !(j.stale.Load() && time.Since(last) > time.Minute) {
 			continue
 		}
 		pctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
@@ -126,16 +127,22 @@ func (m *Manager) Cleanup(ctx context.Context, w model.Worker) (string, error) {
 
 	// GitHub refuses runners that are too old, so the image is pulled again
 	// once a day.
-	if time.Since(j.refreshed) > refreshEvery {
-		ok := true
+	if time.Since(j.refreshed) > refreshEvery || j.stale.Load() {
+		ok, newer := true, false
 		for _, img := range ourImages {
-			if _, err := m.pull(ctx, w, img); err != nil {
+			ids, err := m.pull(ctx, w, img)
+			if err != nil {
 				ok = false
 				fail("pulling "+img, err)
 			}
+			newer = newer || err == nil && ids[0] != ids[1]
 		}
 		if ok {
 			j.refreshed = time.Now()
+			j.stale.Store(false)
+		}
+		if newer {
+			m.refreshOthers(w.ID)
 		}
 	}
 	out, err := m.sh(ctx, w, "for i in "+q(set.RunnerImage)+" "+q(set.DindImage)+" "+q(set.MirrorImage)+
@@ -208,6 +215,11 @@ done`, "")
 	}
 	if _, err := m.syncCache(ctx, w); err != nil {
 		fail("the job cache", err)
+	}
+	// Helpers that remove themselves, unless Docker was interrupted between
+	// creating and starting them.
+	if _, err := m.sh(ctx, w, `for r in probe slice; do docker container prune -f --filter "label=`+labelRole+`=$r" --filter until=10m >/dev/null || exit 1; done`, ""); err != nil {
+		fail("removing helper containers", err)
 	}
 	if out, err := m.sh(ctx, w, "set -e\ndind="+q(set.DindImage)+"\n"+sliceSweep, ""); err != nil {
 		fail("removing slices of old jobs", err)
@@ -302,5 +314,18 @@ func (m *Manager) editImages(workerID int64, fn func([]string) []string) {
 	})
 	if err != nil {
 		m.logf("node: remember images: %v", err)
+	}
+}
+
+// refreshOthers has the other workers pull the images soon, because one just
+// found a newer one. Each would do so within a day by itself; until then a job
+// would find another runner and other tools depending on where it runs.
+func (m *Manager) refreshOthers(workerID int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for id, j := range m.jan {
+		if id != workerID {
+			j.stale.Store(true)
+		}
 	}
 }

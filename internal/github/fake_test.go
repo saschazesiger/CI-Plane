@@ -642,6 +642,18 @@ func (f *fakeGH) rerunJob(w http.ResponseWriter, r *http.Request) {
 			f.reruns = append(f.reruns, id)
 			run.RunAttempt++
 			run.Status = "queued"
+			// The jobs appear in the new attempt under new ids: the one
+			// that is run again waits, the others are copies.
+			var next []ghJob
+			for _, old := range run.jobs {
+				old.RunAttempt = run.RunAttempt
+				if old.ID == id {
+					old.Status, old.Conclusion, old.RunnerName = "queued", "", ""
+				}
+				old.ID += 1000
+				next = append(next, old)
+			}
+			run.jobs = next
 			w.WriteHeader(201)
 			io.WriteString(w, "{}")
 			return

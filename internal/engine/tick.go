@@ -413,6 +413,12 @@ func (e *Engine) provision(ctx context.Context, r model.Runner) time.Duration {
 			return 0
 		}
 	}
+	// CI-Plane is being stopped: nobody failed. The intent is stored, and the
+	// next start of CI-Plane takes the runner over or starts it again.
+	stopping := func() bool { return errors.Is(ctx.Err(), context.Canceled) }
+	if err != nil && stopping() {
+		return 0
+	}
 	if err != nil {
 		if !errors.Is(err, ErrThisRunner) {
 			e.forgeFailed(acc.ID, err)
@@ -433,14 +439,17 @@ func (e *Engine) provision(ctx context.Context, r model.Runner) time.Duration {
 		return 0
 	}
 
-	spec := RunnerSpec{Name: r.Name, JITConfig: reg.JITConfig, Image: set.RunnerImage, DindImage: set.DindImage, MemMB: r.MemMB, CPUPriority: w.CPUPriority, NoCache: w.CacheMB < 0}
+	spec := RunnerSpec{Name: r.Name, JITConfig: reg.JITConfig, Image: set.RunnerImage, DindImage: set.DindImage, MemMB: r.MemMB, CPUs: set.CPUsOf(r.CPUs), CPUPriority: w.CPUPriority, NoCache: w.CacheMB < 0}
 	spec.SliceMemMB, spec.MemMaxMB = MemoryLimits(set, w, r.MemMB)
 	if model.IsPool(w.ID) {
 		// The machine is all the job gets there: nothing to limit or rank.
-		spec.MemMB, spec.MemMaxMB, spec.SliceMemMB, spec.CPUPriority = 0, 0, 0, ""
+		spec.MemMB, spec.MemMaxMB, spec.SliceMemMB, spec.CPUs, spec.CPUPriority = 0, 0, 0, 0, ""
 		spec.Pool, spec.Machine = pool.ID, pool.Machine(sizeName(set, r.Size))
 	}
 	if err := fleet.Start(ctx, w, spec); err != nil {
+		if stopping() {
+			return 0
+		}
 		// A worker that is not reachable did not fail to start anything.
 		what := "the worker could not start the runner: "
 		if model.IsPool(w.ID) {
@@ -878,7 +887,9 @@ func (e *Engine) compareContainers(ctx context.Context, w model.Worker, list []C
 		e.absent[r.ID]++
 		n := e.absent[r.ID]
 		e.mu.Unlock()
-		if n < 2 {
+		// A container that is there and has exited stays that way; the
+		// listing of a provider may lag behind.
+		if n < 2 && (!ok || model.IsPool(w.ID)) {
 			continue
 		}
 		what := "its container is gone"
@@ -900,7 +911,10 @@ func (e *Engine) compareContainers(ctx context.Context, w model.Worker, list []C
 		}
 		// A runner exits after its one job. If the webhooks about that job
 		// were late or lost, GitHub knows more than the store: ask first.
-		e.refreshAccount(ctx, r.AccountID)
+		// A job that is known to be over needs no question.
+		if r.JobID == 0 || e.jobCompletedAt(r.JobID) == 0 {
+			e.refreshAccount(ctx, r.AccountID)
+		}
 		_ = e.st.View(func(tx *store.Tx) error {
 			if cur, err := tx.Runner(r.ID); err == nil {
 				r = cur

@@ -18,6 +18,7 @@ const CHANGED = '<span class="ds-field__changed ds-sr"> (changed)</span>';
 const NUMBERS = {
   capacity: [
     ['reservePct', 'Kept for the system', '%', 1, 'A share of every worker\'s CPUs and memory that is never counted as free for a job.'],
+    ['jobCpus', 'CPUs a job sees', 'CPUs', 1, 'How many CPUs of a worker a job sees and may use, so that build tools and tests start as many processes on every worker; never fewer than its size asks for. 0 shows it all CPUs of the worker. On a pool, it has those of the machine.'],
     ['cpuSettleSec', 'A new runner holds its CPUs for', 'seconds', 1, 'After its job began. A runner that has just started causes no load yet, so the CPUs of its size stay taken until its job begins and are then let go evenly over this time; afterwards its real load counts, but at least half its size.'],
     ['reserveMemMb', 'Memory kept on top', 'GB', 1024, 'Memory every worker keeps for itself in addition to the share above.'],
     ['minDiskFreeMb', 'Least free disk', 'GB', 1000, 'Below this a worker takes no jobs until the janitor has freed space.'],
@@ -76,7 +77,7 @@ function formHtml(s) {
   return '<form class="ds-stack ds-stack--page" id="settings-form" novalidate>' +
     '<section class="ds-card" aria-labelledby="sizes-title"><h2 class="ds-card__title" id="sizes-title">Sizes</h2>' +
       `<p class="ds-muted">There are two sizes. A job is standard unless its runs-on has the label <code>large</code>, like <code>runs-on: [self-hosted, ${esc(s.baseLabel)}, large]</code>. ` +
-        'On a worker, the size says how many CPUs must be free for the job to start and how much memory must be there; what then stays set aside follows what jobs really need. Neither is a limit: a job may use every CPU nothing else wants, and more memory while the other jobs leave it room. On a pool, it picks the machine.</p>' +
+        'On a worker, the size says how many CPUs must be free for the job to start and how much memory must be there; what then stays set aside follows what jobs really need. Neither is a limit: a job may use more CPUs (up to <em>CPUs a job sees</em>) and more memory while the other jobs leave it room. On a pool, it picks the machine.</p>' +
       `<div class="ds-grid-2">${sizesHtml(s)}</div>` +
     '</section>' +
     '<section class="ds-card" aria-labelledby="runner-title"><h2 class="ds-card__title" id="runner-title">Runner</h2>' +

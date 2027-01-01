@@ -145,7 +145,9 @@ func Open(dir string) (*Store, error) {
 		}
 	}
 	// Asked on every pass of the engine; nearly always empty.
-	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS jobs_rerun ON jobs(rerun) WHERE rerun IN ('wanted','check')`); err != nil {
+	if _, err := db.Exec(`DROP INDEX IF EXISTS jobs_rerun;
+		CREATE INDEX IF NOT EXISTS jobs_to_rerun ON jobs(rerun) WHERE rerun IN ('wanted','check','gone');
+		CREATE INDEX IF NOT EXISTS jobs_run ON jobs(run_id)`); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("upgrade the database: %w", err)
 	}
@@ -763,7 +765,19 @@ func (t *Tx) jobs(where string, args ...any) ([]model.Job, error) {
 // JobsToRerun returns the jobs GitHub is to run again and the jobs for
 // which that is still to be decided.
 func (t *Tx) JobsToRerun() ([]model.Job, error) {
-	return t.jobs(`WHERE rerun IN ('wanted','check') ORDER BY completed_at, id`)
+	return t.jobs(`WHERE rerun IN ('wanted','check','gone') ORDER BY completed_at, id`)
+}
+
+// LostBefore returns the worker that the last earlier attempt of a job was
+// lost with, 0 if none was. The attempts of a job have the same run and name.
+func (t *Tx) LostBefore(runID int64, name string, jobID int64) (int64, error) {
+	var worker int64
+	err := t.q.QueryRow(`SELECT r.worker_id FROM jobs j JOIN runners r ON r.id=j.runner_id
+		WHERE j.run_id=? AND j.name=? AND j.id<>? AND j.rerun IN ('wanted','done') ORDER BY j.completed_at DESC LIMIT 1`, runID, name, jobID).Scan(&worker)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return worker, err
 }
 
 // OpenJobs lists jobs that are queued, assigned or running, oldest first.

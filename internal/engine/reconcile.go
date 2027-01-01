@@ -100,6 +100,11 @@ func (e *Engine) refreshOpen(ctx context.Context, s *snapshot) {
 			delete(e.notBefore, key)
 		}
 	}
+	for id := range e.gone {
+		if !open["job:"+itoa(id)] {
+			delete(e.gone, id)
+		}
+	}
 	for id := range e.silent {
 		if !open["job:"+itoa(id)] {
 			delete(e.silent, id)
@@ -123,6 +128,8 @@ func (e *Engine) refreshOpen(ctx context.Context, s *snapshot) {
 func (e *Engine) refreshJob(ctx context.Context, j model.Job) {
 	ev, err := e.forge.Job(ctx, j.AccountID, j.Repo, j.ID)
 	switch {
+	case errors.Is(err, ErrGone) && !e.goneLong(j.ID):
+		return // a job GitHub has just announced may not be found for a moment
 	case errors.Is(err, ErrGone):
 		ev = JobEvent{Action: "completed", Conclusion: "deleted"}
 	case err != nil:
@@ -132,6 +139,7 @@ func (e *Engine) refreshJob(ctx context.Context, j model.Job) {
 	}
 	e.mu.Lock()
 	delete(e.silent, j.ID)
+	delete(e.gone, j.ID)
 	e.mu.Unlock()
 	if ev.Action != "in_progress" && ev.Action != "completed" {
 		return
@@ -140,6 +148,19 @@ func (e *Engine) refreshJob(ctx context.Context, j model.Job) {
 	if err := e.HandleJob(ev); err != nil {
 		e.logf("reconcile: job %d: %v", j.ID, err)
 	}
+}
+
+// goneLong notes that GitHub does not know a job and reports whether that has
+// been so for goneLimit.
+func (e *Engine) goneLong(jobID int64) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	since, ok := e.gone[jobID]
+	if !ok {
+		since = e.now()
+		e.gone[jobID] = since
+	}
+	return e.now()-since >= goneLimit.Milliseconds()
 }
 
 // expire closes a job GitHub cannot be asked about any more, typically

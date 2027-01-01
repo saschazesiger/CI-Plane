@@ -326,10 +326,12 @@ func TestRerunJob(t *testing.T) {
 	e := newEnv(t)
 	e.addApp(1, "acme", "Organization", 77, "s")
 	j := job(21, 5, "completed", "ci-plane")
-	j.Conclusion, j.RunAttempt = "failure", 2
+	j.Conclusion, j.RunAttempt, j.RunnerName = "failure", 2, "ci-plane-x-1"
 	run := &fakeRun{ghRun: ghRun{ID: 5, Status: "in_progress", RunAttempt: 2}, jobs: []ghJob{j}}
 	e.gh.runs["acme/app"] = []*fakeRun{run}
-	rerun := func(job int64) error { return e.s.RerunJob(ctx, 1, "acme/app", 5, job, 2) }
+	rerun := func(job int64) error {
+		return e.s.RerunJob(ctx, 1, "acme/app", engine.LostJob{ID: job, RunID: 5, RunAttempt: 2, Name: j.Name, RunnerName: j.RunnerName})
+	}
 
 	if ev, err := e.s.Job(ctx, 1, "acme/app", 21); err != nil || ev.RunAttempt != 2 {
 		t.Fatalf("run attempt: %+v %v", ev, err)
@@ -353,13 +355,13 @@ func TestRerunJob(t *testing.T) {
 	if len(e.gh.reruns) != 1 || e.gh.reruns[0] != 21 {
 		t.Fatalf("reruns: %v", e.gh.reruns)
 	}
-	if err := e.s.RerunJob(ctx, 1, "acme/app", 0, 99, 0); !errors.Is(err, engine.ErrGone) {
+	if err := e.s.RerunJob(ctx, 1, "acme/app", engine.LostJob{ID: 99}); !errors.Is(err, engine.ErrGone) {
 		t.Fatalf("deleted job: %v", err)
 	}
 	// An app from before this feature says what to change.
 	e.gh.mu.Lock()
 	e.gh.readOnlyActions = true
-	run.RunAttempt = 2
+	run.RunAttempt, run.jobs = 2, []ghJob{j}
 	e.gh.mu.Unlock()
 	if err := rerun(21); err == nil || !strings.Contains(err.Error(), "Read and write") {
 		t.Fatalf("read-only app: %v", err)
@@ -972,5 +974,55 @@ func TestRemoveRunnerAccountInUse(t *testing.T) {
 	}
 	if _, err := e.s.Remove(ctx, 5); err == nil || !strings.Contains(err.Error(), "already removed") {
 		t.Fatalf("removed twice: %v", err)
+	}
+}
+
+// Two jobs of one run are lost together. Running the first again moves the
+// run to its next attempt, where the second has another id; that is not
+// taken for having run it again.
+func TestRerunTwoLostJobsOfOneRun(t *testing.T) {
+	e := newEnv(t)
+	e.addApp(1, "acme", "Organization", 77, "s")
+	a, b := job(21, 5, "completed", "ci-plane"), job(22, 5, "completed", "ci-plane")
+	a.Name, a.Conclusion, a.RunAttempt, a.RunnerName = "a", "failure", 1, "ci-plane-x-1"
+	b.Name, b.Conclusion, b.RunAttempt, b.RunnerName = "b", "failure", 1, "ci-plane-x-2"
+	run := &fakeRun{ghRun: ghRun{ID: 5, Status: "completed", RunAttempt: 1}, jobs: []ghJob{a, b}}
+	e.gh.runs["acme/app"] = []*fakeRun{run}
+	rerun := func(j ghJob) error {
+		return e.s.RerunJob(ctx, 1, "acme/app", engine.LostJob{ID: j.ID, RunID: 5, RunAttempt: 1, Name: j.Name, RunnerName: j.RunnerName})
+	}
+	if err := rerun(a); err != nil {
+		t.Fatal(err)
+	}
+	if err := rerun(b); err == nil {
+		t.Fatal("the second job counts as run again while only the first was")
+	}
+	e.gh.mu.Lock()
+	run.Status = "completed"
+	e.gh.mu.Unlock()
+	for range 2 { // repeated, nothing is started twice
+		if err := rerun(b); err != nil {
+			t.Fatal(err)
+		}
+		if err := rerun(a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(e.gh.reruns) != 2 || e.gh.reruns[0] != 21 || e.gh.reruns[1] != 1022 {
+		t.Fatalf("reruns: %v", e.gh.reruns)
+	}
+}
+
+// A step that never ended is what tells a runner that disappeared from a
+// job that failed.
+func TestUnfinishedSteps(t *testing.T) {
+	j := job(21, 5, "completed", "ci-plane")
+	j.Conclusion, j.Steps = "failure", []ghStep{{"completed"}, {"completed"}}
+	if toEvent(j, ghRepo{}).Unfinished {
+		t.Error("every step ended")
+	}
+	j.Steps[1].Status = "in_progress"
+	if !toEvent(j, ghRepo{}).Unfinished {
+		t.Error("a step never ended")
 	}
 }

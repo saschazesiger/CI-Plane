@@ -58,6 +58,9 @@ const (
 	// silentLimit is how long a job that has no runner any more may stay
 	// "running" while GitHub cannot be asked how it ended.
 	silentLimit = time.Hour
+	// goneLimit is how long GitHub must answer that it does not know a job
+	// before the job counts as deleted.
+	goneLimit = 10 * time.Minute
 )
 
 // Target says where a runner is registered: on the organisation of an
@@ -100,6 +103,19 @@ type JobEvent struct {
 	Conclusion string // set on completed
 	At         int64  // time of the state on GitHub, Unix ms; 0 = now
 	RunAttempt int    // attempt of the run: 1, then 2 after a re-run; 0 = not known
+	// Unfinished: the job is completed although one of its steps never ended.
+	// A job that fails by itself ends every step; only a runner that
+	// disappeared leaves one open.
+	Unfinished bool
+}
+
+// LostJob is a completed job that GitHub is asked to run again.
+type LostJob struct {
+	ID         int64
+	RunID      int64
+	RunAttempt int    // attempt of the run the job belongs to; 0 = not known
+	Name       string // tells the job in a later attempt of its run, where it has another id
+	RunnerName string // the runner it was lost with
 }
 
 // Forge is GitHub as the engine needs it. Implementations retry transient
@@ -118,12 +134,11 @@ type Forge interface {
 	// Job returns the current state of one job. ErrGone if it was deleted.
 	Job(ctx context.Context, accountID int64, repo string, jobID int64) (JobEvent, error)
 	// RerunJob asks GitHub to run a completed job of a run again; it then
-	// appears as a new job. attempt is the attempt of the run the job
-	// belongs to (0 = not known): if the run is past it, the job was run
-	// again already and nil is returned, so the call can be repeated.
-	// GitHub refuses while the run is still going on. ErrGone if the job
-	// was deleted.
-	RerunJob(ctx context.Context, accountID int64, repo string, runID, jobID int64, attempt int) error
+	// appears as a new job. The call can be repeated: if the job was run
+	// again already, nil is returned. Another job of the run that was run
+	// again meanwhile does not count as that. GitHub refuses while the run
+	// is still going on. ErrGone if the job was deleted.
+	RerunJob(ctx context.Context, accountID int64, repo string, job LostJob) error
 }
 
 // What the workers and the providers of pools have in common is defined
@@ -169,6 +184,7 @@ type Engine struct {
 	seen      map[int64]int64  // last time a worker's LastSeenAt was stored
 	downSince map[int64]int64  // since when a worker is unreachable, by worker id
 	silent    map[int64]int64  // since when GitHub cannot be asked about a job, by job id
+	gone      map[int64]int64  // since when GitHub says it does not know a job, by job id
 	forgeErr  map[int64]string // why GitHub registers no runner for an account right now
 	pressure  bool             // the last pass left a job waiting for room
 	// turns is when each worker and pool last got a job, by worker id. Only
@@ -202,6 +218,7 @@ func New(st *store.Store, forge Forge, fleet Fleet) *Engine {
 		seen:      map[int64]int64{},
 		downSince: map[int64]int64{},
 		silent:    map[int64]int64{},
+		gone:      map[int64]int64{},
 		forgeErr:  map[int64]string{},
 	}
 }

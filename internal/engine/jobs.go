@@ -106,6 +106,12 @@ func (e *Engine) admit(tx *store.Tx, ev JobEvent) (model.Job, error) {
 		return model.Job{}, nil
 	}
 	job.Size = size
+	if job.RunAttempt > 1 && job.RunID != 0 {
+		// An earlier attempt was lost with its worker: another one goes first.
+		if job.AvoidWorker, err = tx.LostBefore(job.RunID, job.Name, job.ID); err != nil {
+			return model.Job{}, err
+		}
+	}
 	if err := tx.SaveJob(job); err != nil {
 		return model.Job{}, err
 	}
@@ -129,6 +135,11 @@ func (e *Engine) started(tx *store.Tx, job model.Job, ev JobEvent) error {
 	}
 	if job.State == model.JobRunning && job.RunnerID != "" {
 		return nil // a repeated event
+	}
+	if ev.RunnerName == "" {
+		// GitHub shows a job as running a moment before it says where. The
+		// job keeps the runner that was started for it until GitHub does.
+		return nil
 	}
 	runner, err := tx.RunnerByName(ev.RunnerName)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && runner.State == model.RunnerRemoved) {
@@ -271,8 +282,8 @@ func (e *Engine) completed(tx *store.Tx, job model.Job, ev JobEvent) error {
 	// A job that fails while it runs on a runner that is gone did not fail
 	// by itself: it is run again.
 	if job.State == model.JobRunning && job.RunnerID != "" && ev.Conclusion == "failure" {
-		e.failedOnRunner(tx, &job)
-	} else if job.Rerun == model.RerunLost || job.Rerun == model.RerunMemory {
+		e.failedOnRunner(tx, &job, ev.Unfinished)
+	} else if job.Rerun == model.RerunLost || job.Rerun == model.RerunMemory || job.Rerun == model.RerunLimit {
 		job.Rerun = "" // it ended some other way
 	}
 	job.State, job.Conclusion, job.CompletedAt, job.Reason = model.JobCompleted, ev.Conclusion, ev.At, ""

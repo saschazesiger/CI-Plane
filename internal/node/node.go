@@ -666,11 +666,27 @@ func (m *Manager) transport(ctx context.Context, w model.Worker) (transport, fun
 func (m *Manager) sh(ctx context.Context, w model.Worker, script, stdin string) (string, error) {
 	t, release, err := m.transport(ctx, w)
 	if err != nil {
-		return "", err
+		return "", passing{err}
 	}
 	defer release()
-	return runOn(ctx, t, script, stdin)
+	out, err := runOn(ctx, t, script, stdin)
+	if err != nil && ctx.Err() == nil {
+		select {
+		case <-t.lost():
+			// Whatever the script said, it is the connection that ended it.
+			return out, passing{errLost}
+		default:
+		}
+	}
+	return out, err
 }
+
+// passing marks an error of the way to a worker: it says nothing about
+// whether the worker can run anything (provider.ErrPassing).
+type passing struct{ error }
+
+func (p passing) Unwrap() error        { return p.error }
+func (p passing) Is(target error) bool { return target == provider.ErrPassing }
 
 func runOn(ctx context.Context, t transport, script, stdin string) (string, error) {
 	out, errb := &limited{n: 4 << 20}, &limited{n: 64 << 10}

@@ -94,10 +94,11 @@ job on. On a [pool](pools.md) the size chooses the machine.
 
 The default runner image is CI-Plane's own `ghcr.io/saschazesiger/ci-plane-runner` ([`runner/Dockerfile`](../runner/Dockerfile)):
 GitHub's official [`ghcr.io/actions/actions-runner`](https://github.com/actions/runner) plus what jobs most often
-install again on every fresh runner: build-essential, git, jq, unzip, zip, xz, the GitHub CLI, age, ansible-core,
+install again on every fresh runner: build-essential, cmake, git and git-lfs, `docker compose`, jq, yq, zip, zstd, rsync, wget,
+Python with pip and venv, the clients of PostgreSQL, MySQL and SQLite, shellcheck, network tools, kubectl, the GitHub CLI, age, ansible-core,
 the AWS CLI, the system libraries of Chromium, Firefox and WebKit (so `playwright install` needs no
-`--with-deps`), and the two newest LTS lines of Node and the two newest lines of Go. It is a small Ubuntu image, not the large image of GitHub-hosted runners, and is rebuilt with every
-release, so its runner, Node and Go stay current. An installation that still had the bare official image as its runner image
+`--with-deps`), and the two newest LTS lines of Node and the two newest lines of Go. It is a small Ubuntu 24.04 image, not the large image of GitHub-hosted runners, and is rebuilt every night and with every
+release, and only published when [its test](../runner/test.sh) passes, so its runner, Node and Go stay current. An installation that still had the bare official image as its runner image
 uses this one after the update; an image of your own stays.
 
 | | GitHub-hosted `ubuntu-latest` | CI-Plane |
@@ -109,7 +110,7 @@ uses this one after the update; an image of your own stays.
 | Clean machine per job | yes | yes; nothing survives the job except what you push elsewhere |
 | `actions/cache` and `type=gha` | GitHub's cache | the same cache, with copies [on the worker](workers.md#-cache) |
 | Docker Hub pulls | GitHub's cache | through a pull-through mirror on the worker |
-| CPU and memory | fixed by the runner type | memory by the size label; every CPU of the worker that is free |
+| CPU and memory | fixed by the runner type | memory by the size label; the same number of CPUs on every worker, 4 by default ([why](how-it-works.md#-the-same-environment-everywhere)) |
 | Time limit | 6 hours | 6 hours by default (*A job may run at most* in the settings) |
 | Architectures, systems | Linux, Windows, macOS, arm64 | Linux on x86_64 only |
 

@@ -343,6 +343,7 @@ type numField struct {
 
 var numFields = []numField{
 	{"reservePct", func(s *model.Settings) int { return s.ReservePct }, 0, 50, 1, "%"},
+	{"jobCpus", func(s *model.Settings) int { return s.JobCPUs }, 0, 1024, 1, "CPUs"},
 	{"cpuSettleSec", func(s *model.Settings) int { return s.CPUSettleSec }, 0, 3600, 1, "seconds"},
 	{"reserveMemMb", func(s *model.Settings) int { return s.ReserveMemMB }, 0, 64 * 1024, 1024, "GB"},
 	{"minDiskFreeMb", func(s *model.Settings) int { return s.MinDiskFreeMB }, 1000, 10_000_000, 1000, "GB"},

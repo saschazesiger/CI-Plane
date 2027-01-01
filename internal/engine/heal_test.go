@@ -497,7 +497,7 @@ func TestJobOverItsOwnMemoryIsNotRunAgain(t *testing.T) {
 	if j := r.job(id); j.Rerun != "" || len(r.world.Reruns) != 0 {
 		t.Fatalf("rerun=%q reruns=%v", j.Rerun, r.world.Reruns)
 	}
-	if tl := r.timeline(id); !strings.Contains(tl, "a memory limit inside the job was reached: the 42.4 GB the job may use on alpha") {
+	if tl := r.timeline(id); !strings.Contains(tl, "the job reached the 42.4 GB it may use on alpha") {
 		t.Fatalf("timeline does not say why:\n%s", tl)
 	}
 	r.clean(w)

@@ -28,8 +28,17 @@ import (
 func (e *Engine) lost(r model.Runner, what string) {
 	_ = e.st.Tx(func(tx *store.Tx) error {
 		job, err := tx.Job(r.JobID)
-		if err != nil || job.State != model.JobRunning || job.RunnerID != r.ID || job.Rerun != "" {
+		if err != nil || job.RunnerID != r.ID || job.Rerun != "" {
 			return ignoreMissing(err)
+		}
+		if job.State == model.JobCompleted && job.Conclusion == "failure" {
+			// GitHub was faster than the listing of the containers.
+			event(tx, model.LevelWarn, "job.lost", "The runner stopped while the job ran: "+what, job.ID, r.ID, r.WorkerID)
+			e.wantRerun(tx, &job, "its runner stopped while it ran")
+			return tx.SaveJob(job)
+		}
+		if job.State != model.JobRunning {
+			return nil
 		}
 		job.Rerun = model.RerunLost
 		event(tx, model.LevelWarn, "job.lost", "The runner stopped while the job ran: "+what+". If GitHub fails the job for that, it is run again", job.ID, r.ID, r.WorkerID)
@@ -87,17 +96,29 @@ func (e *Engine) killedForMemory(r model.Runner, w model.Worker, c Container) er
 				return nil
 			}
 		}
+		ended := ""
+		if job.State == model.JobCompleted {
+			ended = "; the job ended with " + job.Conclusion
+		}
 		say := func(level, msg string) { event(tx, level, "job.memory", msg, job.ID, r.ID, r.WorkerID) }
 		switch {
+		case c.InnerLimit:
+			say(model.LevelInfo, "The kernel stopped a process in a container the job started, because that container reached the memory limit the job gave it"+ended)
+			return nil
 		case c.OverLimit:
 			set, err := tx.Settings()
 			if err != nil {
 				return err
 			}
 			_, limit := MemoryLimits(set, w, r.MemMB)
-			say(model.LevelWarn, fmt.Sprintf("The kernel stopped a process of the job because a memory limit inside the job was reached: "+
-				"the %s the job may use on %s, or a limit the job set on a container it started. It would only fail again; "+
-				"if it needs more, run it on a worker with more memory", gbText(limit), w.Name))
+			say(model.LevelWarn, fmt.Sprintf("The kernel stopped a process of the job because the job reached the %s it may use on %s%s. "+
+				"If it needs more, run it on a worker with more memory", gbText(limit), w.Name, ended))
+			if job.State == model.JobRunning {
+				// Its containers, the evidence, may be gone before GitHub
+				// says how the job ended.
+				job.Rerun = model.RerunLimit
+				return tx.SaveJob(job)
+			}
 			return nil
 		case !c.MemoryFull:
 			// Without a slice of its own the reason is not known: the
@@ -148,7 +169,11 @@ func ignoreMissing(err error) error {
 
 // failedOnRunner decides what a "failure" of a running job means. Only the
 // decision is stored here; rerunLost carries it out.
-func (e *Engine) failedOnRunner(tx *store.Tx, job *model.Job) {
+//
+// unfinished: a step of the job never ended, which only happens when the
+// runner disappeared. The worker may look fine all the same: the runner
+// exits normally whatever stopped it.
+func (e *Engine) failedOnRunner(tx *store.Tx, job *model.Job, unfinished bool) {
 	switch job.Rerun {
 	case model.RerunLost:
 		e.wantRerun(tx, job, "its runner stopped while it ran")
@@ -156,11 +181,28 @@ func (e *Engine) failedOnRunner(tx *store.Tx, job *model.Job) {
 	case model.RerunMemory:
 		e.wantRerun(tx, job, outOfMemory)
 		return
+	case model.RerunLimit:
+		job.Rerun = ""
+		return
 	}
 	job.Rerun = ""
 	r, err := tx.Runner(job.RunnerID)
-	if err != nil || !e.down(r.WorkerID, downGrace) {
-		return // the worker is fine: the job failed by itself
+	if err != nil {
+		return
+	}
+	if !e.away(r.WorkerID) {
+		if !unfinished {
+			return // the worker is fine: the job failed by itself
+		}
+		if model.IsPool(r.WorkerID) {
+			e.wantRerun(tx, job, "its runner disappeared before the job ended")
+			return
+		}
+		// The counters of the worker may say that the job reached a limit
+		// of its own; verdict looks at them.
+		job.Rerun = model.RerunGone
+		event(tx, model.LevelWarn, "job.rerun", "Its runner disappeared before the job ended. Unless the job reached a memory limit of its own, it is run again", job.ID, r.ID, r.WorkerID)
+		return
 	}
 	// The worker cannot be reached. It may be gone, and the job with it. Or
 	// only the way to it is: then it still reached GitHub and the job
@@ -169,6 +211,13 @@ func (e *Engine) failedOnRunner(tx *store.Tx, job *model.Job) {
 	job.Rerun = model.RerunCheck
 	event(tx, model.LevelWarn, "job.rerun", fmt.Sprintf("Failed while %s was unreachable. If the worker is not back within %d minutes, or the runner did not end normally, the job is run again",
 		e.workerName(tx, r.WorkerID), int(verdictAfter.Minutes())), job.ID, r.ID, r.WorkerID)
+}
+
+// away reports whether a worker cannot be reached right now. Since when does
+// not matter here (after a restart nobody knows): verdict decides once the
+// worker is back or has stayed away.
+func (e *Engine) away(workerID int64) bool {
+	return e.down(workerID, downGrace) || !e.fleetOf(workerID).Status(workerID).Connected
 }
 
 func (e *Engine) workerName(tx *store.Tx, id int64) string {
@@ -201,7 +250,7 @@ func (e *Engine) wantRerun(tx *store.Tx, job *model.Job, why string) {
 func (e *Engine) awaitsVerdict(jobID int64) bool {
 	open := false
 	_ = e.st.View(func(tx *store.Tx) error {
-		if j, err := tx.Job(jobID); err == nil && j.Rerun == model.RerunCheck {
+		if j, err := tx.Job(jobID); err == nil && (j.Rerun == model.RerunCheck || j.Rerun == model.RerunGone) {
 			open = true
 		}
 		return nil
@@ -226,6 +275,7 @@ func (e *Engine) verdict(ctx context.Context, j model.Job) time.Duration {
 		return nil
 	})
 	lost, why := false, ""
+	kept := "The worker is back and the runner had ended normally: the job failed by itself and is not run again"
 	switch {
 	case !known:
 		lost, why = true, "its worker was removed while it ran"
@@ -235,16 +285,22 @@ func (e *Engine) verdict(ctx context.Context, j model.Job) time.Duration {
 			return 5 * time.Second
 		}
 		lost, why = true, "its runner on "+w.Name+" did not end normally while the worker was unreachable"
+		if j.Rerun == model.RerunGone {
+			why = "its runner on " + w.Name + " disappeared before the job ended"
+		}
 		for _, c := range list {
 			switch {
 			case c.Runner != r.Name:
+			case c.Running && e.now()-j.CompletedAt < time.Minute.Milliseconds():
+				return 5 * time.Second // it reports the result and is about to exit
 			case c.MemoryFull:
 				// Running short of memory is what makes a worker stop
 				// answering; the runner then reports the failure itself.
 				why = "the runners on " + w.Name + ", or the server itself, ran out of memory, and the kernel stopped a process of the job"
 			case c.OverLimit:
 				lost = false // it would only fail again
-			case !c.Running && c.ExitCode == 0:
+				kept = "The job reached a memory limit of its own; it would only fail again and is not run again"
+			case !c.Running && c.ExitCode == 0 && j.Rerun != model.RerunGone:
 				lost = false // the runner reported the result and left
 			}
 		}
@@ -255,14 +311,14 @@ func (e *Engine) verdict(ctx context.Context, j model.Job) time.Duration {
 	}
 	_ = e.st.Tx(func(tx *store.Tx) error {
 		cur, err := tx.Job(j.ID)
-		if err != nil || cur.Rerun != model.RerunCheck {
+		if err != nil || cur.Rerun != j.Rerun {
 			return ignoreMissing(err)
 		}
 		if lost {
 			e.wantRerun(tx, &cur, why)
 		} else {
 			cur.Rerun = ""
-			event(tx, model.LevelInfo, "job.rerun", "The worker is back and the runner had ended normally: the job failed by itself and is not run again", cur.ID, r.ID, r.WorkerID)
+			event(tx, model.LevelInfo, "job.rerun", kept, cur.ID, r.ID, r.WorkerID)
 		}
 		return tx.SaveJob(cur)
 	})
@@ -283,13 +339,20 @@ func (e *Engine) rerunLost(ctx context.Context) {
 	}
 	for _, j := range jobs {
 		j := j
-		if j.Rerun == model.RerunCheck {
+		if j.Rerun == model.RerunCheck || j.Rerun == model.RerunGone {
 			e.spawn(ctx, "verdict:"+itoa(j.ID), time.Minute, func(ctx context.Context) time.Duration { return e.verdict(ctx, j) })
 			continue
 		}
 		key := "rerun:" + itoa(j.ID)
 		e.spawn(ctx, key, time.Minute, func(ctx context.Context) time.Duration {
-			err := e.forge.RerunJob(ctx, j.AccountID, j.Repo, j.RunID, j.ID, j.RunAttempt)
+			lost := LostJob{ID: j.ID, RunID: j.RunID, RunAttempt: j.RunAttempt, Name: j.Name}
+			_ = e.st.View(func(tx *store.Tx) error {
+				if r, err := tx.Runner(j.RunnerID); err == nil {
+					lost.RunnerName = r.Name
+				}
+				return nil
+			})
+			err := e.forge.RerunJob(ctx, j.AccountID, j.Repo, lost)
 			settle := func(state, level, msg string) time.Duration {
 				if e.st.Tx(func(tx *store.Tx) error {
 					cur, err := tx.Job(j.ID)

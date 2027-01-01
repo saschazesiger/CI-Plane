@@ -3,6 +3,7 @@
 package model
 
 import (
+	"math"
 	"sort"
 	"strings"
 )
@@ -68,7 +69,9 @@ func CPUShares(priority string) int {
 const (
 	RerunLost   = "lost"   // its runner disappeared; GitHub has not said yet how the job ended
 	RerunMemory = "memory" // its worker ran out of memory while it ran; GitHub has not said yet how the job ended
+	RerunLimit  = "limit"  // it reached a memory limit of its own while it ran: never run again for a lost runner
 	RerunCheck  = "check"  // GitHub failed it while its worker was unreachable: lost, or failed by itself?
+	RerunGone   = "gone"   // GitHub failed it before its steps ended: lost, unless it reached a memory limit of its own
 	RerunWanted = "wanted" // GitHub failed it because of that: ask GitHub to run it again
 	RerunDone   = "done"   // GitHub runs it again, as a new job
 	RerunFailed = "failed" // GitHub could not be made to run it again
@@ -287,6 +290,7 @@ type Settings struct {
 	DindImage        string `json:"dindImage"`
 	MirrorImage      string `json:"mirrorImage"`
 	ReservePct       int    `json:"reservePct"`       // share of CPU and memory kept for the system
+	JobCPUs          int    `json:"jobCpus"`          // how many CPUs a job sees and may use on a worker; 0 = all
 	CPUSettleSec     int    `json:"cpuSettleSec"`     // a new runner holds its CPUs until it worked this long
 	ReserveMemMB     int    `json:"reserveMemMb"`     // memory kept for the system on top
 	MinDiskFreeMB    int    `json:"minDiskFreeMb"`    // below: worker is disk-full
@@ -321,6 +325,7 @@ func DefaultSettings() Settings {
 		MirrorImage:      "registry:2",
 		ReservePct:       10,
 		ReserveMemMB:     1024,
+		JobCPUs:          4,
 		CPUSettleSec:     120,
 		MinDiskFreeMB:    15000,
 		StartTimeoutSec:  120,
@@ -331,6 +336,15 @@ func DefaultSettings() Settings {
 		NoOvertakeSec:    300,
 		HistoryDays:      30,
 	}
+}
+
+// CPUsOf is how many CPUs a job of a runner with cpus sees and may use on a
+// worker: never fewer than its size asks for. 0 = all of the worker.
+func (s Settings) CPUsOf(cpus float64) int {
+	if s.JobCPUs <= 0 {
+		return 0
+	}
+	return max(s.JobCPUs, int(math.Ceil(cpus)))
 }
 
 // TwoSizes turns the sizes of an earlier version, any number of them with

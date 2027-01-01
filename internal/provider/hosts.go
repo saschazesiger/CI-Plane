@@ -57,9 +57,11 @@ type RunnerSpec struct {
 	// use. 0 = no limit.
 	MemMaxMB   int
 	SliceMemMB int
-	// CPUPriority is one of model.CPUPriorities; empty means normal. CPU is
-	// never limited: a job may use every CPU nobody else wants, and the
-	// priority decides who gets it when the CPUs are contended.
+	// CPUs is how many CPUs the job sees and may use, so that build tools and
+	// test runners start as many processes on every worker; 0 = all.
+	CPUs int
+	// CPUPriority is one of model.CPUPriorities; empty means normal. It
+	// decides who gets the CPUs when they are contended.
 	CPUPriority string
 	// NoCache: the worker keeps nothing for later jobs, so the runner gets
 	// neither the job cache nor the registry mirror.
@@ -82,9 +84,12 @@ type Container struct {
 	// tell why: OverLimit, a limit inside the job was reached (its own, or
 	// one it set on a container it started); MemoryFull, none was, so the
 	// runners of the worker together, or the server itself, were out of
-	// memory. Without the slice neither is known.
+	// memory. Without the slice neither is known. InnerLimit: only limits
+	// the job set itself on containers it started were reached, which its
+	// own tests may well be about; it says nothing about the worker.
 	OOMKilled  bool
 	OverLimit  bool
+	InnerLimit bool
 	MemoryFull bool
 }
 

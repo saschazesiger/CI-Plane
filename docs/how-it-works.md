@@ -115,9 +115,9 @@ takes the values of the largest old size, so no job gets less memory than before
 CPUs and memory are handled differently, because they fail differently. A job that gets too little CPU is slower; a job that
 gets too little memory is killed.
 
-- **CPU is measured, never limited.** A job starts on a worker that has the CPUs of its size free *right now*, and
-  may then use every CPU nothing else wants. Free is what the server really has idle, whatever keeps it busy: jobs of
-  CI-Plane or anything else that runs there.
+- **CPU is measured.** A job starts on a worker that has the CPUs of its size free *right now*, and
+  may then use more, up to the CPUs a job sees ([below](#-the-same-environment-everywhere)). Free is what the server
+  really has idle, whatever keeps it busy: jobs of CI-Plane or anything else that runs there.
 - **Memory is set aside by experience.** The memory of the size must be free for a job to start. What is then set aside
   is what jobs on this worker turned out to need, at least half the memory of the size, and more once the job uses
   more. Among the
@@ -148,7 +148,7 @@ counted twice, and one job cannot close a worker:
 - A runner counts with at least half the CPUs of its size, however little it uses. A quiet job mostly waits for a
   download and works afterwards. Otherwise a server with a slow line would look the emptier the more jobs wait for that
   line, and take ever more of them.
-- A job may use far more CPUs than its size while nothing else wants them. The kernel shares CPUs evenly between jobs,
+- A job may use more CPUs than its size while nothing else wants them. The kernel shares CPUs evenly between jobs,
   so these **lent** CPUs are there for a new runner as soon as it asks. When no worker of any tier has the CPUs of the
   size idle, a job starts where they are lent:
 
@@ -220,8 +220,8 @@ When all runners together reach their limit, the kernel stops a process in the s
 may belong to a job below its minimum. The job fails, but not because of itself. The counters of the job's slice tell CI-Plane that the kernel stopped a
 process of the job while no limit inside the job was reached, and it asks GitHub to run the job again
 ([Reliability](reliability.md)). The same holds when the whole server ran out of memory. A job that reaches its own
-limit (or a limit it set itself on a container it started) would only fail again; its timeline says so and
-suggests the large size. CI-Plane removes the job's slice with its containers.
+limit would only fail again; its timeline says so. When only a container the job started reached the limit the job
+gave it, the timeline notes that, and it has no other effect. CI-Plane removes the job's slice with its containers.
 
 On other servers (cgroup v1, the `cgroupfs` driver) there is no slice: the memory of the size is the limit of each
 container, as it was before, and a job never gets more than that. When the kernel stops a process there, CI-Plane
@@ -260,6 +260,31 @@ runs on the server is left alone.
 On a pool's machine the relay workflow starts the same two containers with the same script, without the
 caches, the slice with its memory limit and the CPU priority ([Pools](pools.md#-the-same-environment-everywhere)).
 
+## 🟰 The same environment everywhere
+
+A job should not notice which server it got. So whatever differs between servers and makes a job fail or behave
+differently is set to one value:
+
+| | On every machine |
+|---|---|
+| Image, tools, Docker | one runner image and one `docker:dind`. When a worker finds a newer one, the others pull it within minutes, not each on its own day |
+| CPUs a job sees | 4 (*CPUs a job sees* in the settings; never fewer than its size asks for, 0 = all of the worker). Build tools and test runners start one process per CPU: on a server with 16 they would start four times as many as on one with 4. The job gets the CPUs the fewest other jobs have (`AllowedCPUs` of its slice); `nproc`, Node, Go, Java and the job's own containers count them. What reads `/proc/cpuinfo` or `/proc/stat` itself, like `os.cpus()` of Node, still finds all of them |
+| Open files | 65 536 per process, also in the containers of the job |
+| `/dev/shm` of the runner | 2 GB, which a browser needs; it counts as memory of the job only when used |
+| Names | no search domain of the server: a short name does not resolve to something in its network |
+| Kernel settings | inotify instances (8192) and watches (1 048 576), `fs.aio-max-nr`, `vm.max_map_count`, `kernel.keys.maxkeys` and `maxbytes`. Raised before a job if they are lower, never lowered |
+| iptables | the modules of the older `iptables` are loaded, which images with it need and no container can load |
+
+On a worker without slices (cgroup v1, the `cgroupfs` driver) a job sees all CPUs. On a pool it has those of the
+machine: choose machines with 4 CPUs for the same number. Kernel version and CPU model stay those of the machine, as
+does the most memory one job may use ([Memory](#-memory)). Kernel settings and modules last until the next reboot; no
+file is written for them.
+
+**No waiting for the disk.** The disk of a job is thrown away with it. So `fsync` and its relatives succeed at once in
+the job's Docker daemon and all its containers (a seccomp profile): data reaches the disk when the kernel writes it.
+Databases in tests, package managers and image pulls wait for little else on a busy server. Only a server that loses
+power would lose that data, and the job with it. The runner itself and its steps are not touched.
+
 ## 📦 The cache of a worker
 
 The runner tells every action of a job where GitHub's cache is. On a worker, the Node that the runner starts for an
@@ -288,9 +313,12 @@ Uploads go to GitHub directly. Actions in job containers on Alpine, and actions 
 GitHub's cache directly too. The job cache is part of the runner image, so an image of your own needs to be built on
 CI-Plane's to have it.
 
-**Watched files.** All jobs of a worker count against one limit of inotify instances and watches. Before a job,
-CI-Plane raises `fs.inotify.max_user_instances` to 8192 and `fs.inotify.max_user_watches` to 1 048 576 if they are
-lower. It never lowers them and writes no file: after a reboot the next job raises them again.
+**Actions.** The runner image holds the archives of the most used actions, as GitHub's own machines do. The runner
+still asks GitHub which commit a tag means, and downloads the action if it has no archive of exactly that commit.
+
+**Builders.** BuildKit in a container (`docker/setup-buildx-action`) does not use the mirror of the Docker daemon. It
+gets it through Buildx's default configuration (`~/.docker/buildx/buildkitd.default.toml`); a workflow that brings a
+configuration of its own keeps that.
 
 ## 📐 Design decisions
 
@@ -304,8 +332,10 @@ lower. It never lowers them and writes no file: after a reboot the next job rais
   [Pools](pools.md#-accounts-for-runners).
 - **One GitHub App per account or organisation.** A private app can only be installed on the account that owns it,
   and a public app could be installed by strangers. See [GitHub](github.md#-the-github-app).
-- **No CPU limit.** A limit would leave CPUs idle while jobs wait, and would still not protect the other work of a
-  server from a job that uses its full limit. Placing by measured load and a priority per worker do both.
+- **CPUs by number, not by time.** A limit on CPU time (`--cpus`) would slow jobs down in bursts, and programs would
+  still start one process per CPU of the server. A job has four whole CPUs instead and shares them with other jobs
+  when there are many. Most jobs use one to three; the few that could use more pay for behaving the same everywhere.
+  Protecting the other work of a server is up to placing by measured load and the priority of the worker.
 - **Memory as a minimum, not a limit.** A fixed limit per job has to be set for the job's largest moment, so most of
   the time memory sits set aside and unused, and few jobs fit on a worker. A minimum per job and one limit for all
   runners together let jobs share the memory, while the server stays safe. For the same reason a job that needs less

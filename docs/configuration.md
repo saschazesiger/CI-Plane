@@ -54,6 +54,7 @@ versions (`size-s`, `size-m` for standard, `size-l`, `size-xl` for large, by def
 | Setting | Default | Range | Meaning |
 |---|---|---|---|
 | Kept for the system | 10 % | 0 to 50 % | Share of every worker's CPUs and memory that is never counted as free for a job. |
+| CPUs a job sees | 4 CPUs | 0 to 1024 | How many CPUs of a worker a job sees and may use, so that build tools and tests start as many processes on every worker ([why](how-it-works.md#-the-same-environment-everywhere)). Never fewer than its size asks for; 0 shows it all CPUs. Applies from the next runner on. |
 | A new runner holds its CPUs for | 120 seconds | 0 to 3600 s | After its job began. A runner that has just started causes no load yet, so the free CPUs of its size stay taken until its job begins and are then let go evenly over this time; afterwards only its real load counts. Raise it if jobs take long to reach their full load. |
 | Memory kept on top | 1 GB | 0 to 64 GB | Memory kept for the system in addition. |
 | Least free disk | 15 GB | 1 to 10 000 GB | Below this, a worker is *disk-full* and takes no jobs. |

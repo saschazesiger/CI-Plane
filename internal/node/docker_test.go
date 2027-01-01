@@ -133,7 +133,7 @@ func TestDockerRecipe(t *testing.T) {
 			if wk.ID == 2 {
 				prio = model.PriorityLow
 			}
-			spec := engine.RunnerSpec{Name: name, JITConfig: jit, Image: stubImage, DindImage: set.DindImage, MemMB: 2048, MemMaxMB: 3072, SliceMemMB: 8192, CPUPriority: prio}
+			spec := engine.RunnerSpec{Name: name, JITConfig: jit, Image: stubImage, DindImage: set.DindImage, MemMB: 2048, MemMaxMB: 3072, SliceMemMB: 8192, CPUs: 2, CPUPriority: prio}
 			defer m.Remove(context.Background(), wk, name)
 
 			// Leftovers under the same name are removed first.
@@ -221,9 +221,32 @@ func TestDockerRecipe(t *testing.T) {
 				idle, _ := os.ReadFile("/sys/fs/cgroup/" + cgroupSlice + "/cpu.idle")
 				weight, _ := os.ReadFile("/sys/fs/cgroup/" + cgroupSlice + "/cpu.weight")
 				got := strings.TrimSpace(string(idle)) + " " + strings.TrimSpace(string(weight))
+				if got == "1 0" {
+					got = "1 1" // the weight of an idle cgroup on newer kernels
+				}
 				if want := map[string]string{model.PriorityBackground: "1 1", model.PriorityLow: "0 " + lowWeight}[prio]; got != want {
 					t.Fatalf("priority %s: cpu.idle and cpu.weight of the slice are %q, want %q", prio, got, want)
 				}
+			}
+
+			// The environment is the same on every machine: open files, shared
+			// memory, no search domain of the server; and no waiting for the
+			// disk, in the daemon and in a container of the job.
+			out = exec1(`ulimit -n; df -m /dev/shm | awk 'NR==2{print $2}'; grep -c '^search' /etc/resolv.conf; docker run --rm alpine:3.22 sh -c 'ulimit -n'`)
+			if out != "65536\n2048\n0\n65536\n" {
+				t.Fatalf("limits of the job: %q", out)
+			}
+			// The job sees the CPUs it was given, also in its containers.
+			if out := exec1("nproc; docker run --rm alpine:3.22 nproc"); driver == "systemd 2\n" && out != "2\n2\n" {
+				t.Fatalf("CPUs the job sees: %q", out)
+			}
+			for _, in := range [][]string{{"exec", name + "-dind"}, {"exec", name + "-dind", "docker", "run", "--rm", "alpine:3.22"}} {
+				if out := dockerOut(t, append(in, "grep", "Seccomp_filters", "/proc/self/status")...); strings.HasSuffix(strings.TrimSpace(out), "\t0") {
+					t.Fatalf("no profile in %v: %s", in, out)
+				}
+			}
+			if out := exec1(`cat /home/runner/_work/.ci-plane-buildkitd.toml`); !strings.Contains(out, `[registry."docker.io"]`) || !strings.Contains(out, `:5000"]`) {
+				t.Fatalf("builders have no mirror: %s", out)
 			}
 
 			// A second Start under the same name replaces the first.
@@ -463,6 +486,12 @@ func TestHostedStartScriptLeavesOutWhatOnlyAWorkerHas(t *testing.T) {
 	for _, kept := range []string{`n='ci-plane-abc123-github-0123456789'`, "IFS= read -r jit", `"$n-dind"`, `"$n-runner"`, "ACTIONS_RUNNER_INPUT_JITCONFIG", "./run.sh"} {
 		if !strings.Contains(hosted, kept) {
 			t.Errorf("the hosted script lacks %q", kept)
+		}
+	}
+	// What a job can tell apart is the same on both.
+	for _, same := range []string{sameLimits, sharedMem, "--dns-search .", "--default-ulimit nofile=", noSync, "fs/aio-max-nr=1048576", "iptable_nat"} {
+		if !strings.Contains(hosted, same) || !strings.Contains(worker, same) {
+			t.Errorf("%q is not on every machine", same)
 		}
 	}
 	if !strings.Contains(worker, mirrorName) || !strings.Contains(worker, "--memory 8192m") {

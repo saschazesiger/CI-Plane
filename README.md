@@ -32,7 +32,7 @@ One container with a web interface. Every job gets a fresh runner and its own Do
 |---|---|
 | 🧽 **Ephemeral runners** | One runner per job, registered just in time for that one job, removed with its containers and volumes afterwards. |
 | 🐳 **A Docker daemon per job** | Images, containers and networks of a job live in its own daemon and go with it. `docker build` and service containers just work. |
-| ⚖️ **Placed by real load** | A job goes to no worker that is busy right now, whether with jobs or with other work. No CPU limits: a job uses every CPU that is free. |
+| ⚖️ **Placed by real load** | A job goes to no worker that is busy right now, whether with jobs or with other work. Every job sees the same number of CPUs, whatever the server has. |
 | 🎚️ **CPU priority per worker** | Add servers that are in use for other things: in the background, jobs only get the CPU nothing else wants. |
 | 🪜 **Tiers** | Fill your own hardware first; use the expensive machine only when tier 1 is full. Inside a tier, jobs spread evenly. |
 | 🏊 **Pools of other providers** | GitHub-hosted runners, CircleCI or Depot as overflow, or to use up free minutes first, with the same containers as on a worker and a monthly budget. |

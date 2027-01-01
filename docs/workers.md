@@ -157,7 +157,7 @@ download from GitHub.
 
 ## 🎚️ CPU priority
 
-Jobs are never limited in CPU. Two things keep them from getting in the way of whatever else a server does:
+A job may use up to the [CPUs a job sees](how-it-works.md#-the-same-environment-everywhere). Two things keep jobs from getting in the way of whatever else a server does:
 
 1. **Jobs go where CPUs are free.** A job only starts on a worker that has the CPUs of its size idle at that moment.
    A server that is busy with its own work gets no jobs, without any setting.
