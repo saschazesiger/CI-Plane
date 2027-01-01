@@ -39,6 +39,8 @@ newest node '.lts != null' 1 > "$tmp/node.list"
 newest go 'true' 2 > "$tmp/go.list"
 install node < "$tmp/node.list"
 install go < "$tmp/go.list"
+# Node comes without corepack since version 25; workflows still enable it.
+[ -e /opt/node/bin/corepack ] || PATH="/opt/node/bin:$PATH" npm install -g --no-fund --no-audit corepack
 # sudo does not use the PATH of the job.
 for b in node/bin/node node/bin/npm node/bin/npx node/bin/corepack go/bin/go go/bin/gofmt; do
   [ ! -e "/opt/$b" ] || ln -sf "/opt/$b" /usr/local/bin/

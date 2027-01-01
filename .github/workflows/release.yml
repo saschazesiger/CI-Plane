@@ -4,7 +4,10 @@ name: Release
 # tag vX.Y.Z → :X.Y.Z and :X.Y, plus a GitHub release; never :latest, so
 # that :latest is always main, also when an older commit is tagged
 # main → ghcr.io/<owner>/ci-plane-runner:latest, the default runner image
-# (runner/Dockerfile), with every run, so the nightly release keeps it current
+# (runner/Dockerfile), with every run and every night, so that the runner,
+# its tools and their security fixes stay current; only if runner/test.sh
+# passes in it. Started by hand on another branch, it is built and tested but
+# not published.
 
 on:
   push:
@@ -13,6 +16,8 @@ on:
   # The nightly update of the Z-Dash server starts it: its push, made with
   # GITHUB_TOKEN, starts no workflow by itself.
   workflow_dispatch:
+  schedule:
+    - cron: '23 1 * * *'
 
 permissions:
   contents: write
@@ -24,6 +29,7 @@ concurrency:
 
 jobs:
   image:
+    if: github.event_name != 'schedule' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -65,7 +71,7 @@ jobs:
         run: gh release create "$GITHUB_REF_NAME" --generate-notes --verify-tag
 
   runner-image:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -80,8 +86,13 @@ jobs:
           context: .
           file: runner/Dockerfile
           platforms: linux/amd64
-          push: true
+          load: true
           pull: true
           no-cache: true
           tags: ghcr.io/${{ github.repository_owner }}/ci-plane-runner:latest
           labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+      - name: Test the image
+        run: docker run --rm -v "$PWD/runner/test.sh:/test.sh:ro" --entrypoint bash ghcr.io/${{ github.repository_owner }}/ci-plane-runner:latest /test.sh
+      - name: Publish
+        if: github.ref == 'refs/heads/main'
+        run: docker push ghcr.io/${{ github.repository_owner }}/ci-plane-runner:latest
