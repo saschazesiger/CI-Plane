@@ -36,6 +36,7 @@ func newRig(t *testing.T) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
+	st.CheckNesting()
 	t.Cleanup(func() { st.Close() })
 	r := &rig{t: t, st: st, world: sim.New(), jobID: 100}
 	r.clock.Store(1_700_000_000_000)

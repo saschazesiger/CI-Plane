@@ -190,16 +190,16 @@ func (e *Engine) failedOnRunner(tx *store.Tx, job *model.Job, unfinished bool) {
 	if err != nil {
 		return
 	}
+	if !unfinished && r.State == model.RunnerRemoved {
+		return // its runner was seen to end, and there is nothing left to look at
+	}
 	if !e.away(r.WorkerID) {
 		if !unfinished {
 			return // the worker is fine: the job failed by itself
 		}
-		if model.IsPool(r.WorkerID) {
-			e.wantRerun(tx, job, "its runner disappeared before the job ended")
-			return
-		}
-		// The counters of the worker may say that the job reached a limit
-		// of its own; verdict looks at them.
+		// verdict makes sure: GitHub may only have been late with the last
+		// step, and the counters of the worker may say that the job reached
+		// a limit of its own.
 		job.Rerun = model.RerunGone
 		event(tx, model.LevelWarn, "job.rerun", "Its runner disappeared before the job ended. Unless the job reached a memory limit of its own, it is run again", job.ID, r.ID, r.WorkerID)
 		return
@@ -216,8 +216,12 @@ func (e *Engine) failedOnRunner(tx *store.Tx, job *model.Job, unfinished bool) {
 // away reports whether a worker cannot be reached right now. Since when does
 // not matter here (after a restart nobody knows): verdict decides once the
 // worker is back or has stayed away.
+//
+// It is called inside a transaction, so it must not look anything up in the
+// store. The machine of a pool is nothing CI-Plane connects to: how its
+// runner ended tells.
 func (e *Engine) away(workerID int64) bool {
-	return e.down(workerID, downGrace) || !e.fleetOf(workerID).Status(workerID).Connected
+	return !model.IsPool(workerID) && (e.down(workerID, downGrace) || !e.fleet.Status(workerID).Connected)
 }
 
 func (e *Engine) workerName(tx *store.Tx, id int64) string {
@@ -274,11 +278,35 @@ func (e *Engine) verdict(ctx context.Context, j model.Job) time.Duration {
 		}
 		return nil
 	})
+	if j.Rerun == model.RerunGone {
+		// Once more, as the report of the end may have been sent before the
+		// last step was entered. While GitHub does not answer, the runner
+		// is not kept for ever.
+		ev, err := e.forge.Job(ctx, j.AccountID, j.Repo, j.ID)
+		if err != nil && !errors.Is(err, ErrGone) && e.now()-j.CompletedAt < verdictAfter.Milliseconds() {
+			return 10 * time.Second
+		}
+		if err == nil && !ev.Unfinished || errors.Is(err, ErrGone) {
+			_ = e.st.Tx(func(tx *store.Tx) error {
+				cur, err := tx.Job(j.ID)
+				if err != nil || cur.Rerun != model.RerunGone {
+					return ignoreMissing(err)
+				}
+				cur.Rerun = ""
+				event(tx, model.LevelInfo, "job.rerun", "GitHub shows every step of the job as ended: it failed by itself and is not run again", cur.ID, r.ID, r.WorkerID)
+				return tx.SaveJob(cur)
+			})
+			e.changed()
+			return 0
+		}
+	}
 	lost, why := false, ""
 	kept := "The worker is back and the runner had ended normally: the job failed by itself and is not run again"
 	switch {
 	case !known:
 		lost, why = true, "its worker was removed while it ran"
+	case j.Rerun == model.RerunGone && model.IsPool(w.ID):
+		lost, why = true, "its runner disappeared before the job ended"
 	case e.fleetOf(w.ID).Status(w.ID).Connected:
 		list, err := e.fleetOf(w.ID).List(ctx, w)
 		if err != nil {

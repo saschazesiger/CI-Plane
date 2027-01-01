@@ -9,7 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -22,8 +24,9 @@ var ErrNotFound = errors.New("not found")
 
 // Store is the database.
 type Store struct {
-	db  *sql.DB
-	now func() int64
+	inside *sync.Map // goroutines in a transaction; nil: not checked
+	db     *sql.DB
+	now    func() int64
 }
 
 const schema = `
@@ -194,8 +197,25 @@ func Now() int64 { return time.Now().UnixMilli() }
 
 // Tx runs fn in one transaction. All methods of Tx see and change the same
 // consistent state; an error rolls everything back.
+//
+// There is one connection, so a transaction inside another one would wait for
+// itself. It gives up after busyLimit, and tests find it at once (CheckNesting).
 func (s *Store) Tx(fn func(tx *Tx) error) error {
-	t, err := s.db.BeginTx(context.Background(), nil)
+	if s.inside != nil {
+		id := goroutine()
+		if _, nested := s.inside.LoadOrStore(id, true); nested {
+			panic("store: a transaction inside another one waits for itself")
+		}
+		defer s.inside.Delete(id)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// Only the wait for the connection ends, not a transaction that began.
+	waiting := time.AfterFunc(busyLimit, cancel)
+	t, err := s.db.BeginTx(ctx, nil)
+	if !waiting.Stop() && err != nil {
+		return fmt.Errorf("the database was busy for %s: %w", busyLimit, err)
+	}
 	if err != nil {
 		return err
 	}
@@ -205,6 +225,20 @@ func (s *Store) Tx(fn func(tx *Tx) error) error {
 		return err
 	}
 	return t.Commit()
+}
+
+// busyLimit is how long a transaction waits for the one before it. Each takes
+// milliseconds.
+const busyLimit = 30 * time.Second
+
+// CheckNesting makes a transaction inside another one panic, for tests.
+func (s *Store) CheckNesting() { s.inside = &sync.Map{} }
+
+// goroutine returns the number of the running goroutine: "goroutine 12 [...".
+func goroutine() string {
+	b := make([]byte, 40)
+	f := strings.Fields(string(b[:runtime.Stack(b, false)]))
+	return f[1]
 }
 
 // View is Tx for reading: fn's changes are still committed, the name only

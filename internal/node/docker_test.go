@@ -245,6 +245,10 @@ func TestDockerRecipe(t *testing.T) {
 					t.Fatalf("no profile in %v: %s", in, out)
 				}
 			}
+			// 32-bit programs run under the profile too.
+			if out := exec1("docker run --rm --platform linux/386 i386/busybox:1.37 sh -c 'sync && echo fine' 2>/dev/null"); out != "fine\n" {
+				t.Fatalf("32-bit program: %q", out)
+			}
 			if out := exec1(`cat /home/runner/_work/.ci-plane-buildkitd.toml`); !strings.Contains(out, `[registry."docker.io"]`) || !strings.Contains(out, `:5000"]`) {
 				t.Fatalf("builders have no mirror: %s", out)
 			}

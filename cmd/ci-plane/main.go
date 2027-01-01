@@ -29,6 +29,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -229,6 +230,12 @@ func run(logger *log.Logger) error {
 	for _, r := range runners {
 		go r(ctx)
 	}
+	// Docker starts the container again (restart: unless-stopped).
+	go eng.Watch(ctx, 2*time.Minute, func(since time.Duration) {
+		buf := make([]byte, 1<<20)
+		logger.Printf("ci-plane: the engine has made no pass for %s; starting again. What it waited for:\n%s", since.Round(time.Second), buf[:runtime.Stack(buf, true)])
+		os.Exit(1)
+	})
 	banner(logger, cfg)
 	err = app.Run(ctx)
 	logger.Printf("Shutting down ...")

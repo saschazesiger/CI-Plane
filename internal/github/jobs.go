@@ -335,6 +335,9 @@ func (s *Service) RerunJob(ctx context.Context, accountID int64, repo string, jo
 // but with the runner they ran on. It returns 0 if the job is there without
 // that runner: then it was run again.
 func (s *Service) carriedOver(ctx context.Context, accountID int64, runPath string, job engine.LostJob) (int64, error) {
+	if job.RunnerName == "" {
+		return 0, errors.New("the run has gone on, and it is not known which runner the job was lost with")
+	}
 	for page := 1; page <= 10; page++ {
 		var res struct {
 			Jobs []ghJob `json:"jobs"`

@@ -698,8 +698,12 @@ func TestJobOnAPoolEndsBeforeItsRunDoes(t *testing.T) {
 	if x = r.runner(x.ID); x.State == model.RunnerBusy || !strings.Contains(x.Error, "limit of a run on a pool") {
 		t.Fatalf("not ended: %s %q", x.State, x.Error)
 	}
-	if j = r.job(id); j.Rerun != "" {
-		t.Fatalf("marked to run again: %q", j.Rerun)
+	// GitHub fails it later, with a step that never ended.
+	r.world.LoseUnfinished(x.Name)
+	r.passes(10, 60)
+	r.wantReruns(id, 0)
+	if j = r.job(id); j.State != model.JobCompleted || j.Rerun != "" {
+		t.Fatalf("job: %s rerun %q", j.State, j.Rerun)
 	}
 }
 

@@ -92,9 +92,10 @@ fi
 // needs. noSync tells every program of the job, also in the containers it
 // starts, that the data is written; the kernel writes it when it suits. Only a
 // server that loses power would lose it, and the job with it. An error number
-// of 0 is a success. The flag reads the profile from the script.
+// of 0 is a success. The profile names the 32-bit variants, as it would stop
+// their programs otherwise. The flag reads the profile from the script.
 const (
-	noSync = `{"defaultAction":"SCMP_ACT_ALLOW","syscalls":[{"names":["fsync","fdatasync","sync","syncfs","sync_file_range"],"action":"SCMP_ACT_ERRNO","errnoRet":0}]}`
+	noSync = `{"defaultAction":"SCMP_ACT_ALLOW","archMap":[{"architecture":"SCMP_ARCH_X86_64","subArchitectures":["SCMP_ARCH_X86","SCMP_ARCH_X32"]}],"syscalls":[{"names":["fsync","fdatasync","sync","syncfs","sync_file_range"],"action":"SCMP_ACT_ERRNO","errnoRet":0}]}`
 
 	sameLimits = ` --ulimit nofile=65536:524288`
 	sharedMem  = ` --shm-size 2g`
@@ -258,6 +259,7 @@ const sliceScript = `if [ -n "$cgp" ]; then
     exec 8>&- # the next one may choose
   elif [ "$prio" = ` + model.PriorityNormal + ` ]; then
     cgp=
+    exec 8>&-
   else
     echo "Could not give the runners the CPU priority $prio and their memory limits on this worker. Set the CPU priority of the worker to normal, or check that systemd runs on it and that its SSH user may start privileged containers." >&2
     exit 1

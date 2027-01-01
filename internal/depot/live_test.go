@@ -75,6 +75,7 @@ func live(t *testing.T) (*Service, model.Pool, model.Worker) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	st.CheckNesting()
 	t.Cleanup(func() { st.Close() })
 	key := make([]byte, 32)
 	_, _ = rand.Read(key)

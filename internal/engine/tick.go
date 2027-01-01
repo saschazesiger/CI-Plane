@@ -314,14 +314,14 @@ func (e *Engine) superviseRunners(ctx context.Context, s *snapshot) bool {
 					dirty = true
 				}
 			case s.now-r.BusyAt > sec(s.set.JobTimeoutSec):
-				e.toCleaning(r.ID, fmt.Sprintf("the job ran longer than the limit of %d hours", s.set.JobTimeoutSec/3600),
+				e.toCleaningAtLimit(r.ID, fmt.Sprintf("the job ran longer than the limit of %d hours", s.set.JobTimeoutSec/3600),
 					"Job exceeded the time limit; removing the runner")
 				dirty = true
 			case model.IsPool(r.WorkerID) && s.now-r.StartedAt > s.poolRunLimit(r.WorkerID).Milliseconds():
 				// Ended here, as a job that ran too long: the run would
 				// end by itself a little later, which would look like a
 				// lost machine and have the job run again.
-				e.toCleaning(r.ID, "the job ran into the limit of a run on a pool, "+s.poolRunLimitText(r.WorkerID),
+				e.toCleaningAtLimit(r.ID, "the job ran into the limit of a run on a pool, "+s.poolRunLimitText(r.WorkerID),
 					"Job exceeded the time a run on a pool may take; removing the runner")
 				dirty = true
 			}
@@ -650,6 +650,17 @@ func (e *Engine) fail(runnerID, reason string, blame, idle bool) {
 
 // toCleaning ends a runner normally (errMsg empty) or because of a problem.
 func (e *Engine) toCleaning(runnerID, errMsg, note string) {
+	e.endRunner(runnerID, errMsg, note, false)
+}
+
+// toCleaningAtLimit ends a runner whose job took longer than it may. GitHub
+// will fail the job with a step that never ended, as if the runner had been
+// lost; run again, it would only take as long.
+func (e *Engine) toCleaningAtLimit(runnerID, errMsg, note string) {
+	e.endRunner(runnerID, errMsg, note, true)
+}
+
+func (e *Engine) endRunner(runnerID, errMsg, note string, atLimit bool) {
 	err := e.st.Tx(func(tx *store.Tx) error {
 		r, err := tx.Runner(runnerID)
 		if err != nil || r.State == model.RunnerCleaning || r.State == model.RunnerRemoved {
@@ -665,6 +676,14 @@ func (e *Engine) toCleaning(runnerID, errMsg, note string) {
 			job.State, job.RunnerID = model.JobQueued, ""
 			if err := tx.SaveJob(job); err != nil {
 				return err
+			}
+		}
+		if atLimit {
+			if job, err := tx.Job(r.JobID); err == nil && job.State == model.JobRunning && job.RunnerID == r.ID {
+				job.Rerun = model.RerunLimit
+				if err := tx.SaveJob(job); err != nil {
+					return err
+				}
 			}
 		}
 		event(tx, level, "runner.ending", note, r.JobID, r.ID, r.WorkerID)

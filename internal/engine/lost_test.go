@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/saschazesiger/CI-Plane/internal/engine"
 	"github.com/saschazesiger/CI-Plane/internal/model"
 	"github.com/saschazesiger/CI-Plane/internal/provider"
 	"github.com/saschazesiger/CI-Plane/internal/sim"
+	"github.com/saschazesiger/CI-Plane/internal/store"
 )
 
 // bent is the world with single answers changed.
@@ -287,4 +289,142 @@ func TestConnectingAfterARestartIsNoOutage(t *testing.T) {
 	if x := r.workerRow(w.ID); x.State != model.WorkerOnline || r.job(id).State != model.JobAssigned {
 		t.Fatalf("back: worker %s, job %s", x.State, r.job(id).State)
 	}
+}
+
+// A job that fails on a pool, with and without its steps ended, and one on a
+// pool that CI-Plane cannot ask: the decision is made in the transaction that
+// stores the end of the job.
+func TestJobFailsOnAPool(t *testing.T) {
+	for _, c := range []struct {
+		unfinished, offline bool
+		want                int
+	}{{false, false, 0}, {true, false, 1}, {false, true, 0}, {true, true, 1}} {
+		t.Run(fmt.Sprintf("unfinished %v offline %v", c.unfinished, c.offline), func(t *testing.T) {
+			r := newPoolRig(t)
+			p := r.pool("GitHub", 1)
+			id := r.queue("acme/api", 50)
+			for i := 0; i < 6 && r.job(id).State != model.JobRunning; i++ {
+				r.pass(2)
+				r.world.Step()
+				r.advance(5)
+			}
+			run := r.runner(r.job(id).RunnerID)
+			if c.offline {
+				r.world.Disconnect(p.WorkerID())
+			}
+			if c.unfinished {
+				r.world.LoseUnfinished(run.Name)
+			} else {
+				r.world.Lose(run.Name)
+			}
+			if r.job(id).State != model.JobCompleted {
+				t.Fatalf("job: %s", r.job(id).State)
+			}
+			r.passes(4, 15)
+			r.wantReruns(id, c.want)
+		})
+	}
+}
+
+// An engine whose pass never ends is noticed; one that works is not.
+func TestWatchFindsAHungEngine(t *testing.T) {
+	r := newRig(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	hung := make(chan time.Duration, 1)
+	go r.eng.Run(ctx)
+	go r.eng.Watch(ctx, 3*time.Second, func(since time.Duration) { hung <- since })
+	select {
+	case <-hung:
+		t.Fatal("a working engine counts as hung")
+	case <-time.After(4 * time.Second):
+	}
+	release := make(chan struct{})
+	go func() { _ = r.st.Tx(func(*store.Tx) error { <-release; return nil }) }()
+	select {
+	case <-hung:
+	case <-time.After(15 * time.Second):
+		t.Error("not noticed")
+	}
+	close(release)
+}
+
+// A job that took longer than it may is ended by CI-Plane. To GitHub that
+// looks like a lost runner, but it would only take as long again.
+func TestJobAtItsTimeLimitIsNotRunAgain(t *testing.T) {
+	r := newRig(t)
+	r.worker("alpha", 1)
+	r.worker("beta", 1)
+	id, run := r.running("acme/api", 1000)
+	r.advance(6*3600 + 60)
+	r.pass(3)
+	r.boot() // also over a restart
+	r.world.LoseUnfinished(run.Name)
+	r.passes(10, 60)
+	r.wantReruns(id, 0)
+}
+
+// GitHub may send the end of a job before it has entered the last step. It is
+// asked once more before a job is run again.
+func TestStepThatWasEnteredLate(t *testing.T) {
+	r := newRig(t)
+	r.worker("alpha", 1)
+	id, run := r.running("acme/api", 1000)
+	deliver := r.world.Deliver
+	r.world.Deliver = func(ev engine.JobEvent) {
+		ev.Unfinished = ev.Action == "completed"
+		deliver(ev)
+	}
+	r.world.Kill(run.Name, 0)
+	r.world.Lose(run.Name)
+	if j := r.job(id); j.Rerun != model.RerunGone {
+		t.Fatalf("rerun=%q", j.Rerun)
+	}
+	r.passes(5, 10)
+	r.wantReruns(id, 0)
+	if j, x := r.job(id), r.runner(run.ID); j.Rerun != "" || x.State != model.RunnerRemoved {
+		t.Fatalf("rerun=%q, runner %s", j.Rerun, x.State)
+	}
+}
+
+// While GitHub cannot be asked, the runner of a job that may be lost does not
+// hold its place for ever.
+func TestLostJobWhileGitHubIsSilent(t *testing.T) {
+	r := newRig(t)
+	r.worker("alpha", 1)
+	id, run := r.running("acme/api", 1000)
+	r.world.FailJobs = true
+	r.world.LoseUnfinished(run.Name)
+	r.world.Kill(run.Name, 0)
+	r.passes(3, 20)
+	r.wantReruns(id, 0)
+	r.passes(20, 30)
+	r.wantReruns(id, 1)
+	if x := r.runner(run.ID); x.State != model.RunnerRemoved {
+		t.Fatalf("runner %s", x.State)
+	}
+}
+
+// The runner of a job ended and was removed; only then CI-Plane hears that the
+// job failed, at a moment without a connection to the worker. Nothing was lost.
+func TestFailureHeardWhileReconnecting(t *testing.T) {
+	r := newRig(t)
+	w := r.worker("alpha", 1)
+	id, run := r.running("acme/api", 1000)
+	r.world.FailJobs = true
+	r.world.DropWebhooks = true
+	r.world.Kill(run.Name, 0)
+	r.passes(4, 10)
+	if x := r.runner(run.ID); x.State != model.RunnerRemoved {
+		t.Fatalf("runner %s", x.State)
+	}
+	r.world.Lose(run.Name)
+	r.world.Disconnect(w.ID)
+	r.world.DropWebhooks, r.world.FailJobs = false, false
+	r.boot()
+	ev, err := r.world.Job(context.Background(), orgID, "acme/api", id)
+	must(t, err)
+	must(t, r.eng.HandleJob(ev))
+	r.passes(10, 60)
+	r.wantReruns(id, 0)
 }

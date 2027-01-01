@@ -24,7 +24,9 @@ permissions:
   packages: write
 
 concurrency:
-  group: release-${{ github.ref }}
+  # The nightly run has a group of its own: GitHub keeps one waiting run per
+  # group and would drop a release that waits.
+  group: release-${{ github.ref }}-${{ github.event_name == 'schedule' }}
   cancel-in-progress: false
 
 jobs:

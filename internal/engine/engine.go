@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/saschazesiger/CI-Plane/internal/model"
@@ -177,6 +178,10 @@ type Engine struct {
 
 	now  func() int64
 	kick chan struct{}
+	// beat is when the last pass ended, as the time since born: the clock of
+	// the server may jump, this does not.
+	beat atomic.Int64
+	born time.Time
 	wg   sync.WaitGroup
 
 	mu        sync.Mutex
@@ -213,6 +218,7 @@ func New(st *store.Store, forge Forge, fleet Fleet) *Engine {
 		prefix: NamePrefix + id + "-",
 		st:     st, forge: forge, fleet: fleet,
 		now:       store.Now,
+		born:      time.Now(),
 		kick:      make(chan struct{}, 1),
 		inflight:  map[string]bool{},
 		notBefore: map[string]int64{},
@@ -245,14 +251,38 @@ func (e *Engine) Kick() {
 func (e *Engine) Run(ctx context.Context) {
 	t := time.NewTicker(2 * time.Second)
 	defer t.Stop()
+	e.beat.Store(int64(time.Since(e.born)))
 	for {
 		e.Tick(ctx)
+		e.beat.Store(int64(time.Since(e.born)))
 		select {
 		case <-ctx.Done():
 			e.wg.Wait()
 			return
 		case <-e.kick:
 		case <-t.C:
+		}
+	}
+}
+
+// Watch calls hung once if no pass ended for limit, and returns then or when
+// ctx ends. A pass takes milliseconds: one that does not end waits for
+// something that never comes, and only a new process helps. Everything is
+// stored, so nothing is lost with this one.
+func (e *Engine) Watch(ctx context.Context, limit time.Duration, hung func(since time.Duration)) {
+	t := time.NewTicker(max(limit/10, time.Millisecond))
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		if last := e.beat.Load(); last != 0 {
+			if since := time.Since(e.born) - time.Duration(last); since > limit {
+				hung(since)
+				return
+			}
 		}
 	}
 }

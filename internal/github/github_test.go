@@ -1013,6 +1013,18 @@ func TestRerunTwoLostJobsOfOneRun(t *testing.T) {
 	}
 }
 
+// Without the name of its runner nobody can tell whether the job was run again.
+func TestRerunWithoutKnowingTheRunner(t *testing.T) {
+	e := newEnv(t)
+	e.addApp(1, "acme", "Organization", 77, "s")
+	j := job(1021, 5, "completed", "ci-plane")
+	j.Conclusion, j.RunAttempt = "failure", 2
+	e.gh.runs["acme/app"] = []*fakeRun{{ghRun: ghRun{ID: 5, Status: "completed", RunAttempt: 2}, jobs: []ghJob{j}}}
+	if err := e.s.RerunJob(ctx, 1, "acme/app", engine.LostJob{ID: 21, RunID: 5, RunAttempt: 1, Name: j.Name}); err == nil {
+		t.Fatal("counts as run again")
+	}
+}
+
 // A step that never ended is what tells a runner that disappeared from a
 // job that failed.
 func TestUnfinishedSteps(t *testing.T) {

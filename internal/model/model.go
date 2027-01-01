@@ -69,7 +69,7 @@ func CPUShares(priority string) int {
 const (
 	RerunLost   = "lost"   // its runner disappeared; GitHub has not said yet how the job ended
 	RerunMemory = "memory" // its worker ran out of memory while it ran; GitHub has not said yet how the job ended
-	RerunLimit  = "limit"  // it reached a memory limit of its own while it ran: never run again for a lost runner
+	RerunLimit  = "limit"  // it reached a limit of its own (memory, time) while it ran: never run again, however its runner ended
 	RerunCheck  = "check"  // GitHub failed it while its worker was unreachable: lost, or failed by itself?
 	RerunGone   = "gone"   // GitHub failed it before its steps ended: lost, unless it reached a memory limit of its own
 	RerunWanted = "wanted" // GitHub failed it because of that: ask GitHub to run it again

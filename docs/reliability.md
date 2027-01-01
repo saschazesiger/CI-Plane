@@ -21,6 +21,7 @@ middle of a step. None of that should need you.
 | 📭 A webhook is lost, or the manager was down | Once a minute it lists the waiting jobs of active repositories and asks GitHub about open jobs it has not heard of for a while. Every five minutes it asks GitHub to redeliver failed webhook deliveries; after a start it looks back 24 hours. |
 | 🔁 A webhook arrives twice or out of order | Nothing: the job id is the key, and a finished job never comes back. |
 | 💥 The manager crashes or restarts | State is in SQLite. Running jobs continue on the workers. Half-done starts and cleanups are finished. A runner whose containers came up just before the restart is kept as it is, not started again. Sessions survive, so nobody is signed out. |
+| 🧊 The manager hangs | When the engine has made no pass for two minutes, the process logs what it waits for and ends; Docker starts it again, and it continues from the database. |
 | 🚫 A runner cannot be started on a worker | Leftovers are removed, the job goes back to the queue and tries another worker first. Waits grow from 2 seconds to 5 minutes, and it keeps trying for as long as GitHub shows the job as queued. |
 | ✂️ The SSH connection breaks during a start, or CI-Plane is stopped | Nobody failed: it does not count against the worker. The start is repeated, or taken over if the containers run. |
 | 🤒 A worker fails three starts in a row | It is marked *unhealthy* and gets no jobs. A test container is tried every 30 seconds; when it runs, the worker is back. A job that starts on it also resets the count. |
@@ -58,7 +59,8 @@ last heard of it. So this is what happens:
    again:
    - the runner had crashed or vanished while the job ran (seen on a worker that answers): **lost**;
    - a step of the job never ended: **lost**, even if the runner exited normally. A job that fails by itself ends every
-     step. Only if the job had reached a memory limit of its own, it is not run again;
+     step. GitHub is asked once more to make sure. A job that had reached a limit of its own (its memory, or the time a
+     job may run, after which CI-Plane itself removes the runner) is not run again;
    - the worker has been unreachable and stays away for five more minutes: **lost**;
    - the worker comes back earlier: the exit code of the runner tells. A runner that ended normally reported the
      result itself, so the job **failed by itself**; anything else is **lost**. The containers are kept until then.

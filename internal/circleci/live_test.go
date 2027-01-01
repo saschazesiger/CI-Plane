@@ -81,6 +81,7 @@ func TestLive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	st.CheckNesting()
 	defer st.Close()
 	key := make([]byte, 32)
 	_, _ = rand.Read(key)
@@ -206,6 +207,7 @@ func TestLiveCredits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	st.CheckNesting()
 	defer st.Close()
 	key := make([]byte, 32)
 	_, _ = rand.Read(key)

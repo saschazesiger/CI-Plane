@@ -216,6 +216,7 @@ func newEnv(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
+	st.CheckNesting()
 	t.Cleanup(func() { st.Close() })
 	key := make([]byte, 32)
 	box, err := secret.New(key)

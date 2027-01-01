@@ -17,12 +17,16 @@ type pulling struct {
 	newest *string
 	have   string
 	pulls  int
+	broken bool
 }
 
 func (p *pulling) run(_ context.Context, script string, _ io.Reader, out, _ io.Writer) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if strings.Contains(script, "docker pull") {
+		if p.broken {
+			return io.ErrUnexpectedEOF
+		}
 		old := p.have
 		p.have = *p.newest
 		p.pulls++
@@ -59,6 +63,12 @@ func TestANewImageReachesEveryWorkerAtOnce(t *testing.T) {
 	m.janitorOf(2).refreshed = m.janitorOf(2).refreshed.Add(-2 * refreshEvery)
 	for range 4 {
 		pass()
+	}
+	m.janitorOf(3).stale.Store(true)
+	hosts[3].broken = true
+	pass()
+	if m.janitorOf(3).stale.Load() || !m.janitorOf(3).refreshed.IsZero() {
+		t.Error("a pull that fails is not left to the next regular pass")
 	}
 	n := 0
 	for id, h := range hosts {

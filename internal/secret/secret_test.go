@@ -34,6 +34,7 @@ func TestBox(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	st.CheckNesting()
 	defer st.Close()
 	err = st.Tx(func(tx *store.Tx) error {
 		if _, err := a.Get(tx, "x"); !errors.Is(err, store.ErrNotFound) {

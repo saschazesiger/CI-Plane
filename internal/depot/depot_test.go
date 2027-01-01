@@ -249,6 +249,7 @@ func newRig(t *testing.T) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
+	st.CheckNesting()
 	t.Cleanup(func() { st.Close() })
 	bx, _ := secret.New(make([]byte, 32))
 	f := &fake{t: t, projects: []string{"o1", "o1"}, fail: map[string]string{}, lost: map[string]bool{}, page: 2, minutes: "0"}

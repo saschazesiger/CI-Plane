@@ -211,6 +211,7 @@ func newTestManager(t *testing.T) *Manager {
 	if err != nil {
 		t.Fatal(err)
 	}
+	st.CheckNesting()
 	t.Cleanup(func() { st.Close() })
 	key := make([]byte, 32)
 	rand.Read(key)

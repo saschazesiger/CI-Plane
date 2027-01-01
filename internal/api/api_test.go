@@ -162,6 +162,7 @@ func newRig(t *testing.T, demo bool) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
+	st.CheckNesting()
 	t.Cleanup(func() { st.Close() })
 	return newRigOn(t, st, demo, "")
 }

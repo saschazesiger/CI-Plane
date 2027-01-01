@@ -128,6 +128,8 @@ func (m *Manager) Cleanup(ctx context.Context, w model.Worker) (string, error) {
 	// GitHub refuses runners that are too old, so the image is pulled again
 	// once a day.
 	if time.Since(j.refreshed) > refreshEvery || j.stale.Load() {
+		// Also when a pull fails: the next pass tries again, not each minute.
+		j.stale.Store(false)
 		ok, newer := true, false
 		for _, img := range ourImages {
 			ids, err := m.pull(ctx, w, img)
@@ -139,7 +141,8 @@ func (m *Manager) Cleanup(ctx context.Context, w model.Worker) (string, error) {
 		}
 		if ok {
 			j.refreshed = time.Now()
-			j.stale.Store(false)
+		} else {
+			j.refreshed = time.Time{}
 		}
 		if newer {
 			m.refreshOthers(w.ID)
