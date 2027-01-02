@@ -16,6 +16,8 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
@@ -750,4 +752,31 @@ func TestPoolsMoveToAccountsForRunners(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+func TestOnlyGitHubsOwnMachinesMakeRoom(t *testing.T) {
+	for kind, want := range map[string]bool{KindGitHub: true, KindCustom: false} {
+		t.Run(kind, func(t *testing.T) {
+			re := newRelayEnv(t, true)
+			name := "ci-plane-abc123-github-hosted-01"
+			if err := re.relay.Start(ctx, model.Worker{}, provider.RunnerSpec{Pool: re.pool(kind, 0), Machine: "ubuntu-latest", Name: name, JITConfig: "SECRETJIT"}); err != nil {
+				t.Fatal(err)
+			}
+			re.relay.Script = func(provider.RunnerSpec) string { return "IFS= read -r jit\n" }
+			code, out := re.collect(re.fake.token(nil))
+			if code != 200 || strings.HasPrefix(out["script"], makeRoom) != want || !strings.HasSuffix(out["script"], "IFS= read -r jit\n") {
+				t.Fatalf("collect: %d %v", code, out)
+			}
+		})
+	}
+	// It goes before a script that reads the runner's configuration from its
+	// input, and may not take it, nor do anything on another machine.
+	c := exec.Command("sh", "-euc", makeRoom+"IFS= read -r jit; printf %s \"$jit\"")
+	c.Stdin = strings.NewReader("SECRETJIT\n")
+	if _, err := os.Stat("/imagegeneration"); err == nil {
+		t.Skip("this is a machine of GitHub: nothing is removed from it here")
+	}
+	if b, err := c.CombinedOutput(); err != nil || string(b) != "SECRETJIT" {
+		t.Fatalf("%q %v", b, err)
+	}
 }

@@ -1074,9 +1074,23 @@ func (r *Relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	script := ""
 	if r.Script != nil {
 		script = r.Script(provider.RunnerSpec{Name: name, Image: cfg.Image, DindImage: cfg.DindImage})
+		if cfg.Hosted {
+			script = makeRoom + script
+		}
 	}
 	_ = json.NewEncoder(w).Encode(map[string]string{"runner": name, "jitconfig": cfg.JITConfig, "script": script})
 }
+
+// makeRoom removes the tools GitHub installs on its own machines, in the
+// background while the runner starts. They fill most of the disk, no job of
+// CI-Plane sees them (it runs in the runner image), and the machine is thrown
+// away after the job. Without this a build of a large image runs out of
+// disk here and nowhere else. The file is one only GitHub's machines have:
+// nothing is removed from any other.
+const makeRoom = `if [ -e /imagegeneration ] && sudo -n true 2>/dev/null; then
+  nohup sudo -n nice -n 19 ionice -c 3 rm -rf /usr/share/swift /usr/local/.ghcup /usr/share/dotnet /opt/hostedtoolcache /usr/local/lib/android </dev/null >/dev/null 2>&1 &
+fi
+`
 
 var (
 	errStale      = errors.New("stale run")
