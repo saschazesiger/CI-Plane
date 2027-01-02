@@ -169,8 +169,8 @@ function cacheNote(w) {
   const c = w.live.cache;
   if (w.cacheMb === CACHE_OFF || !c) return '';
   if (c.problem) return esc(c.problem);
-  if (!c.hits && !c.misses) return 'Cache: no job has used the Actions cache in the last 24 hours.';
-  return `Cache: in the last 24 hours, ${c.hits} of ${plural(c.hits + c.misses, 'download')} from the Actions cache came from this server, ${gb(c.hitMb, 1)} that did not have to be downloaded.`;
+  if (!c.hits && !c.misses) return 'Cache: no job has used the Actions cache or installed Playwright’s browsers in the last 24 hours.';
+  return `Cache: in the last 24 hours, ${c.hits} of ${plural(c.hits + c.misses, 'download')} of cache entries and Playwright browsers came from this server, ${gb(c.hitMb, 1)} that did not have to be downloaded.`;
 }
 
 function sheetHtml(d) {

@@ -135,8 +135,8 @@ the runners and the user of both.
 
 Every job starts on an empty disk, so without a cache it downloads its dependencies again each time. A worker keeps
 them: what `actions/cache` and the caches of `setup-node`, `setup-go` and the like restore, build layers with
-`type=gha`, and images of Docker Hub. Nothing changes in a workflow: the first job downloads, the next ones on the same
-worker read from its disk.
+`type=gha`, browsers of Playwright, and images of Docker Hub. Nothing changes in a workflow: the first job downloads,
+the next ones on the same worker read from its disk.
 
 **Edit** in a worker's side sheet sets how much it may hold:
 

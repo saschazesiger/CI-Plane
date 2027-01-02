@@ -16,6 +16,8 @@
 //     the same version.
 //   - When something goes wrong with the copy, the download continues from
 //     GitHub where it stopped.
+//
+// It keeps the browsers of Playwright too (playwright.go).
 package cache
 
 import (
@@ -59,11 +61,14 @@ type Server struct {
 	disk     *disk
 	upstream *url.URL
 	trusted  func(*url.URL) bool // storage that addresses may point to
-	client   *http.Client
-	key      []byte
-	proxy    *httputil.ReverseProxy
-	logf     func(string, ...any)
-	now      func() time.Time
+	// playwrightHosts is a field so that tests can stand in for them.
+	playwrightHosts []string
+
+	client *http.Client
+	key    []byte
+	proxy  *httputil.ReverseProxy
+	logf   func(string, ...any)
+	now    func() time.Time
 
 	mu      sync.Mutex
 	flights map[string]*flight
@@ -87,7 +92,7 @@ func newServer(dir string, upstream *url.URL, trusted func(*url.URL) bool, logf 
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{disk: d, upstream: upstream, trusted: trusted, logf: logf, now: time.Now, key: make([]byte, 32), flights: map[string]*flight{}}
+	s := &Server{disk: d, upstream: upstream, trusted: trusted, playwrightHosts: playwrightHosts, logf: logf, now: time.Now, key: make([]byte, 32), flights: map[string]*flight{}}
 	if _, err := rand.Read(s.key); err != nil {
 		return nil, err
 	}
@@ -137,6 +142,10 @@ func (s *Server) GiveWay() { s.disk.giveWay() }
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.URL.Path, blobPath) {
 		s.blob(w, r)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, PlaywrightPath+"/") {
+		s.playwright(w, r)
 		return
 	}
 	s.proxy.ServeHTTP(w, r)
@@ -233,7 +242,8 @@ func (s *Server) unseal(path string) (*url.URL, bool) {
 	return u, err == nil
 }
 
-// entry is one version of one cache entry in GitHub's storage.
+// entry is one version of one cache entry in GitHub's storage, or a build of
+// Playwright.
 type entry struct {
 	url  string // signed
 	id   string // of the entry, whatever its version
@@ -279,6 +289,12 @@ func (s *Server) blob(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(status)
 		return
 	}
+	s.entry(w, r, e)
+}
+
+// entry serves an entry whose current version is known: the copy, or from
+// where it comes, which makes the copy.
+func (s *Server) entry(w http.ResponseWriter, r *http.Request, e entry) {
 	if s.serveFile(w, r, e.name(), e.size) {
 		return
 	}
@@ -295,6 +311,7 @@ func (s *Server) blob(w http.ResponseWriter, r *http.Request) {
 	setHeaders(w, e.size)
 	w.WriteHeader(http.StatusOK)
 	var sent int64
+	var err error
 	if f != nil {
 		sent, err = f.copyTo(r.Context(), w)
 		f.release()
@@ -304,10 +321,10 @@ func (s *Server) blob(w http.ResponseWriter, r *http.Request) {
 		if r.Context().Err() != nil || errors.Is(err, errClient) {
 			return
 		}
-		s.logf("the copy could not be completed, going on from GitHub: %v", withoutURL(err))
+		s.logf("the copy could not be completed, going on without it: %v", withoutURL(err))
 	}
 	if err := s.direct(r.Context(), w, e, sent); err != nil {
-		s.logf("a download from GitHub ended early: %v", withoutURL(err))
+		s.logf("a download ended early: %v", withoutURL(err))
 		// Cut the connection, so the client sees that bytes are missing.
 		panic(http.ErrAbortHandler)
 	}
@@ -339,6 +356,8 @@ func (s *Server) check(ctx context.Context, e *entry) (int, error) {
 		return 0, errors.New("the size of the entry is not known")
 	}
 	e.etag, e.size = resp.Header.Get("ETag"), resp.ContentLength
+	// Playwright's servers redirect; the parts need not ask again.
+	e.url = resp.Request.URL.String()
 	return resp.StatusCode, nil
 }
 
@@ -386,7 +405,7 @@ func (s *Server) get(ctx context.Context, e entry, from, to int64) (*http.Respon
 type statusError int
 
 func (e statusError) Error() string {
-	return "GitHub's storage answered with status " + strconv.Itoa(int(e))
+	return "the storage answered with status " + strconv.Itoa(int(e))
 }
 
 // direct sends the rest of an entry from GitHub, without storing it.

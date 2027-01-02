@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/saschazesiger/CI-Plane/internal/cache"
 	"github.com/saschazesiger/CI-Plane/internal/model"
 	"github.com/saschazesiger/CI-Plane/internal/provider"
 )
@@ -34,14 +35,21 @@ const (
 // connectCache joins the job's network with the job cache and sets $cache to
 // its address there, an IP address: BuildKit in the job's Docker daemon could
 // not look up a name. The newest cache comes first in the list. One that does
-// not answer is left out; the job then uses GitHub's directly.
-const connectCache = `cache=
-for c in $(docker ps --filter label=` + cacheRole + ` --format '{{.Names}}'); do
-  docker network connect "$n-net" "$c" >/dev/null 2>&1 && docker exec "$c" ` + cacheBin + ` ping >/dev/null 2>&1 || continue
+// not answer is left out; the job then uses GitHub's directly. $pw is where
+// Playwright finds its browsers, if this cache says that it has them.
+const connectCache = noCache + `for c in $(docker ps --filter label=` + cacheRole + ` --format '{{.Names}}'); do
+  docker network connect "$n-net" "$c" >/dev/null 2>&1 && can=$(docker exec "$c" ` + cacheBin + ` ping 2>/dev/null) || continue
   ip=$(docker inspect -f "{{with index .NetworkSettings.Networks \"$n-net\"}}{{.IPAddress}}{{end}}" "$c" 2>/dev/null) || ip=
-  if [ -n "$ip" ]; then cache="http://$ip:` + cachePort + `/"; break; fi
+  if [ -n "$ip" ]; then
+    cache="http://$ip:` + cachePort + `/"
+    case " $can " in *" ` + cache.Abilities + ` "*) pw="http://$ip:` + cachePort + cache.PlaywrightPath + `" ;; esac
+    break
+  fi
 done
 `
+
+// noCache is for a job without the job cache.
+const noCache = "cache=\npw=\n"
 
 // dropIdleCaches removes the job caches other than $c that no job uses: they
 // are only in Docker's default network.

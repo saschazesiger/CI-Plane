@@ -251,7 +251,7 @@ load, available memory and free disk every five seconds.
 | runner, `docker:dind` and `registry:2` images | pulled in advance and refreshed daily, so a runner starts in seconds |
 | `ci-plane-externals-<image>` | a read-only copy of the runner's tools, shared by all jobs, which container jobs need |
 | `ci-plane-mirror` | a pull-through cache for Docker Hub, emptied when it grows past half of the worker's cache limit |
-| `ci-plane-cache-<version>` | the job cache: copies of entries of GitHub's Actions cache (volume `ci-plane-cache`) |
+| `ci-plane-cache-<version>` | the job cache: copies of entries of GitHub's Actions cache, and browsers of Playwright (volume `ci-plane-cache`) |
 | `ciplane.slice` | the cgroup of all runners, which carries the memory limit of all of them and the CPU priority; where systemd is Docker's cgroup driver on cgroup v2 |
 
 CI-Plane only creates and removes Docker objects named `ci-plane-*` that carry a `ci-plane.*` label. Whatever else
@@ -312,6 +312,13 @@ action → job cache: download   from the disk, if GitHub's storage confirms tha
 Uploads go to GitHub directly. Actions in job containers on Alpine, and actions that are containers themselves, use
 GitHub's cache directly too. The job cache is part of the runner image, so an image of your own needs to be built on
 CI-Plane's to have it.
+
+**Browsers of Playwright.** `playwright install` downloads hundreds of megabytes, in every job whose workflow has no
+cache entry for them yet: after an update of Playwright on a branch, that is every job. On a worker the variable
+`PLAYWRIGHT_DOWNLOAD_HOST` points to the job cache, which downloads a build once from Playwright's servers and keeps
+it like an entry. It fetches from those servers only, so a job cannot leave a build there for another one. When it
+cannot serve a build, it sends the job on to Playwright's server. A workflow that sets the variable itself keeps its
+own value; a job with `container:` does not get it and downloads from Playwright.
 
 **Actions.** The runner image holds the archives of the most used actions, as GitHub's own machines do. The runner
 still asks GitHub which commit a tag means, and downloads the action if it has no archive of exactly that commit.

@@ -309,7 +309,7 @@ docker network connect "$n-net" ` + mirrorName + ` >/dev/null 2>&1 && mirror=$(d
 	if hosted || spec.NoCache {
 		connectMirror, useMirror = "mirror=\n", ""
 	}
-	cache := "cache=\n"
+	cache := noCache
 	if !hosted && !spec.NoCache {
 		cache = connectCache
 	}
@@ -363,7 +363,7 @@ docker exec "$n-dind" test -f /home/runner/externals/.ci-plane-ready || ` + fill
 printf 'ACTIONS_RUNNER_INPUT_JITCONFIG=%s\n' "$jit" | docker create --name "$n-runner" --label "$l"` + lim + sameLimits + sharedMem + ` \
   --network "container:$n-dind" --group-add ` + dockerGID + ` \
   -v "$n-work:/home/runner/_work" -v "$n-run:/var/run" \
-  --env-file /dev/stdin "$img" ./run.sh >/dev/null
+  ${pw:+-e "PLAYWRIGHT_DOWNLOAD_HOST=$pw"} --env-file /dev/stdin "$img" ./run.sh >/dev/null
 docker start "$n-runner" >/dev/null
 `
 }

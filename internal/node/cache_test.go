@@ -36,6 +36,34 @@ func TestScriptsOfTheCacheAreValidShell(t *testing.T) {
 	}
 }
 
+// A worker may still run the cache of an older image, which does not know
+// Playwright: a job must not be sent there.
+func TestPlaywrightOnlyFromACacheThatHasIt(t *testing.T) {
+	const docker = `docker() {
+  case "$1" in
+    ps) echo c1 ;;
+    exec) [ "$can" != none ] && printf '%s' "$can" ;;
+    inspect) echo 172.20.0.3 ;;
+  esac
+}
+n=x
+`
+	for can, want := range map[string]string{
+		"'playwright\n'": "http://172.20.0.3:8380/ http://172.20.0.3:8380/ci-plane/playwright",
+		"''":             "http://172.20.0.3:8380/ -",
+		"none":           "- -",
+	} {
+		out, err := exec.Command("sh", "-ec", docker+"can="+can+"\n"+connectCache+`echo "${cache:--} ${pw:--}"`).CombinedOutput()
+		if got := strings.TrimSpace(string(out)); err != nil || got != want {
+			t.Errorf("a cache that answers %s: %q, %v; want %q", can, got, err, want)
+		}
+	}
+	spec := engine.RunnerSpec{Name: "ci-plane-w-1", Image: "runner:1", DindImage: "docker:dind", MemMB: 4096}
+	if s := HostedStartScript(spec); !strings.Contains(s, "pw=\n") {
+		t.Error("the script of a pool does not set pw, so one from outside would count")
+	}
+}
+
 func TestParseCache(t *testing.T) {
 	use, image, err := parseCache("image sha256:ab 0123456789ab\n" + `{"usedBytes":3145728,"capBytes":10,"entries":2,"hits":5,"misses":1,"hitBytes":10485760,"missBytes":2097152}` + "\n")
 	if err != nil || image != "sha256:ab 0123456789ab" || use.UsedMB != 3 || use.Hits != 5 || use.Misses != 1 || use.HitMB != 10 || use.MissMB != 2 {

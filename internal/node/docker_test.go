@@ -171,6 +171,9 @@ func TestDockerRecipe(t *testing.T) {
 			if out := exec1("id -un; docker run --rm hello-world 2>&1"); !strings.Contains(out, "runner") || !strings.Contains(out, "Hello from Docker") {
 				t.Fatalf("inner daemon: %s", out)
 			}
+			if out := exec1(`echo "$PLAYWRIGHT_DOWNLOAD_HOST"; curl -s -w '%{http_code} %{size_download}' -o /dev/null "$PLAYWRIGHT_DOWNLOAD_HOST/builds/ffmpeg/1011/ffmpeg-linux.zip"`); !strings.HasSuffix(out, "\n200 2376500") {
+				t.Errorf("a browser from the job cache: %q", out)
+			}
 			// What a container job does: bind-mount the work directory and the
 			// externals by their paths in the runner.
 			out := exec1(`mkdir -p /home/runner/_work/repo && echo from-the-runner > /home/runner/_work/repo/f &&

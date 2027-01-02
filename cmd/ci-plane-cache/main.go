@@ -64,7 +64,7 @@ func serve(dir string) error {
 	defer stop()
 
 	admin := http.NewServeMux()
-	admin.HandleFunc("GET /ping", func(http.ResponseWriter, *http.Request) {})
+	admin.HandleFunc("GET /ping", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, cache.Abilities+"\n") })
 	admin.HandleFunc("GET /set", func(w http.ResponseWriter, r *http.Request) {
 		mb, err1 := strconv.ParseInt(r.FormValue("cap"), 10, 64)
 		free, err2 := strconv.ParseInt(r.FormValue("free"), 10, 64)
