@@ -114,8 +114,25 @@ func newCache(t *testing.T, g *gitHub, dir string) (*Server, *httptest.Server) {
 	s.disk.free = func(string) (int64, error) { return 1 << 40, nil }
 	s.SetLimits(1<<30, 0)
 	h := httptest.NewServer(s)
-	t.Cleanup(h.Close)
+	t.Cleanup(func() {
+		h.Close()
+		// A job has its answer before the entry is on the disk: nothing may
+		// be written any more when the test removes its directory.
+		for range 500 {
+			if !busy(s) {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Error("a download never ended")
+	})
 	return s, h
+}
+
+func busy(s *Server) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.flights) != 0
 }
 
 // address is what an action of a job does first.
@@ -155,10 +172,7 @@ func download(t *testing.T, addr string) (int, []byte) {
 func waitStored(t *testing.T, s *Server, n int) {
 	t.Helper()
 	for i := 0; i < 500; i++ {
-		s.mu.Lock()
-		busy := len(s.flights)
-		s.mu.Unlock()
-		if busy == 0 && s.Stats().Entries == n {
+		if !busy(s) && s.Stats().Entries == n {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
